@@ -78,7 +78,7 @@ Un petit VPS suffit (1 vCPU, 1–2 Go de RAM, 20 Go de disque), sous Debian par 
 **Docker (conseillé)** — Caddy devant, HTTPS automatique :
 
 ```bash
-git clone https://github.com/alexandre-pereira/open-paragliders-network.git && cd open-paragliders-network
+git clone https://github.com/wesoar-fr/open-paragliders-network.git && cd open-paragliders-network
 cp deploy/.env.example deploy/.env      # domaine, APP_KEYS (openssl rand -hex 24), ADMIN_TOKEN (openssl rand -base64 32)
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
 ```

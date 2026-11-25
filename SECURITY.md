@@ -1,7 +1,7 @@
 # Security
 
 Open Paragliders Network carries pilots' live positions and names. If you find a vulnerability, please report it
-privately through [GitHub's private reporting](https://github.com/alexandre-pereira/open-paragliders-network/security/advisories/new)
+privately through [GitHub's private reporting](https://github.com/wesoar-fr/open-paragliders-network/security/advisories/new)
 rather than in a public issue. Please do not test against a server you do not operate.
 
 ## What the server does

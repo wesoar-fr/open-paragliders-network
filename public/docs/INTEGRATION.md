@@ -44,7 +44,7 @@ replace it without a new release.
 The back-office at `/admin/` shows what your app really sends.
 
 ```bash
-git clone https://github.com/alexandre-pereira/open-paragliders-network.git
+git clone https://github.com/wesoar-fr/open-paragliders-network.git
 cd open-paragliders-network && npm install
 ADMIN_TOKEN=choose-a-long-password npm run dev           # http://localhost:8080/admin/
 npm run sim -- http://localhost:8080 12 "" 45.9 6.1      # 12 simulated pilots around that point
@@ -339,5 +339,5 @@ Run these on your own server, with the back-office open:
 ## Need help?
 
 Read the [protocol](#protocol) for every field and limit, and run [example.mjs](/docs/example.mjs). Found a problem? Open
-an issue on [GitHub](https://github.com/alexandre-pereira/open-paragliders-network/issues), or see
-[SECURITY.md](https://github.com/alexandre-pereira/open-paragliders-network/blob/main/SECURITY.md) for a vulnerability.
+an issue on [GitHub](https://github.com/wesoar-fr/open-paragliders-network/issues), or see
+[SECURITY.md](https://github.com/wesoar-fr/open-paragliders-network/blob/main/SECURITY.md) for a vulnerability.
