@@ -14,6 +14,9 @@ export interface LivePilot {
   blocked: boolean;
   /** points de la fenêtre, triés par heure */
   track: Fix[];
+  /** son logiciel le dit au sol depuis (s, l'heure de son premier point `gnd` après ses points publics) ; ne vaut que
+   *  tant qu'aucun point public n'est plus récent (gndOf). 0 : jamais dit */
+  gnd: number;
 }
 
 /** ce qu'un abonné a déjà : son curseur et les pilotes qu'il suit (pid → version du profil reçue) */
@@ -27,6 +30,8 @@ export interface SubState {
   known: Map<number, number>;
   /** back-office : les pilotes bloqués aussi */
   admin: boolean;
+  /** les pilotes dits au sol déjà annoncés à cet abonné (pid → gnd envoyé) */
+  gnd?: Map<number, number>;
 }
 
 export interface PilotUpdate {
@@ -37,6 +42,9 @@ export interface PilotUpdate {
   /** pts est la trace récente du pilote, pas la suite : elle remplace ce que l'abonné avait */
   trail?: true;
   p?: Profile;
+  /** son logiciel le dit au sol depuis cette heure (s) : posé, plus aucun point ne viendra tant qu'il n'a pas redécollé
+   *  (ses points au sol sont privés). Absent : en vol, ou son logiciel ne le dit pas */
+  gnd?: number;
   /** pilote retiré (bloqué, effacé) : à enlever de la carte */
   gone?: true;
   blocked?: true;
@@ -70,8 +78,8 @@ export class Live {
   seq: number;
   /** pilotes retirés : numéro au moment du retrait */
   private tombs: { at: number; pid: number }[] = [];
-  /** états changés (posé OK, SOS) : numéro au moment du changement */
-  private notes: { at: number; pid: number }[] = [];
+  /** états changés (posé OK, SOS ; gnd : dit au sol par son logiciel) : numéro au moment du changement */
+  private notes: { at: number; pid: number; gnd?: true }[] = [];
 
   readonly windowS: number;
   readonly maxJournal: number;
@@ -85,7 +93,7 @@ export class Live {
 
   setPilot(pid: number, profile: Profile, pv: number, blocked: boolean): LivePilot {
     let p = this.pilots.get(pid);
-    if (!p) { p = { pid, profile, pv, blocked, track: [] }; this.pilots.set(pid, p); }
+    if (!p) { p = { pid, profile, pv, blocked, track: [], gnd: 0 }; this.pilots.set(pid, p); }
     else {
       // l'état n'est pas dans le profil enregistré : il reste quand le profil change
       p.profile = p.profile.status ? { ...profile, status: p.profile.status } : profile; p.pv = pv;
@@ -103,6 +111,24 @@ export class Live {
     p.profile = status ? { ...profile, status } : profile;
     p.pv = pv;
     this.notes.push({ at: this.seq, pid });
+    if (this.notes.length > 2000) this.notes.splice(0, 1000);
+  }
+
+  /** depuis quand son logiciel le dit au sol (s), 0 s'il a envoyé un point public depuis (il revole) ou ne l'a pas dit */
+  gndOf(p: LivePilot): number {
+    const last = p.track[p.track.length - 1];
+    return last && p.gnd > last.ts ? p.gnd : 0;
+  }
+
+  /** des points au sol (privés) reçus à ces heures : le premier après ses points publics dit qu'il vient de poser. Les
+   *  abonnés l'apprennent tout de suite, sans position : sans cela ils ne voient qu'un pilote qui se tait */
+  ground(pid: number, ts: number[]) {
+    const p = this.pilots.get(pid), last = p?.track[p.track.length - 1];
+    if (!p || !last || p.gnd > last.ts) return;
+    const t = Math.min(...ts.filter(x => x > last.ts));
+    if (!Number.isFinite(t)) return;
+    p.gnd = t;
+    this.notes.push({ at: this.seq, pid, gnd: true });
     if (this.notes.length > 2000) this.notes.splice(0, 1000);
   }
 
@@ -232,10 +258,14 @@ export class Live {
     }
 
     // 2 bis. un état changé sans point nouveau : aux abonnés qui suivent le pilote, et à ceux de la zone
+    //    « au sol » ne se dit que d'un pilote encore au sol, une fois, et pas à qui n'aurait pas reçu son dernier point
     for (const n of this.notes) {
       const p = this.pilots.get(n.pid);
-      if (n.at < since || !p || !visible(p) || out.has(n.pid) || sub.known.get(n.pid) === p.pv) continue;
+      if (n.at < since || !p || !visible(p) || out.has(n.pid)) continue;
       const last = p.track[p.track.length - 1], at = last ?? p.profile.status;
+      if (n.gnd ? !this.gndOf(p) || sub.gnd?.get(n.pid) === p.gnd || !fresh(last) : sub.known.get(n.pid) === p.pv) continue;
+      // reprise sans état : il l'avait déjà, l'état seul suffit (pas toute sa trace à chaque lecture)
+      if (!sub.known.has(n.pid) && opts.infer && this.hadAt(p, since, sub, nowS)) sub.known.set(n.pid, -1);
       if (sub.known.has(n.pid)) out.set(n.pid, { id: String(n.pid) });
       else if (at && at.lat !== null && at.lon !== null && inBox(sub.bbox, at.lat, at.lon)) {
         if (last) trailOf(p);
@@ -249,6 +279,7 @@ export class Live {
         const p = this.pilots.get(tb.pid);
         if (p && visible(p)) continue;
         sub.known.delete(tb.pid);
+        sub.gnd?.delete(tb.pid);
         out.set(tb.pid, { id: String(tb.pid), gone: true });
       }
     }
@@ -259,6 +290,9 @@ export class Live {
       if (!p || u.gone) continue;
       if (sub.known.has(pid) && sub.known.get(pid) !== p.pv) { u.p = p.profile; sub.known.set(pid, p.pv); }
       if (sub.admin && p.blocked) u.blocked = true;
+      // dit au sol : avec tout ce qui part de lui tant qu'il y est (un abonné nouveau, un point envoyé en retard)
+      const gnd = this.gndOf(p);
+      if (gnd) { u.gnd = gnd; (sub.gnd ??= new Map()).set(pid, gnd); }
     }
     // des pilotes suivis disparus depuis longtemps
     if (sub.known.size > 2 * this.pilots.size + 100) for (const pid of sub.known.keys()) if (!this.pilots.has(pid)) sub.known.delete(pid);

@@ -212,6 +212,67 @@ test('au sol (gnd) : privé, seulement au lien de suivi ; public en SOS', () => 
   assert.ok(svc.sosList().pilots[0].pts.some(f => f[2] === 6.3), 'la page SOS montre sa trace au sol');
 });
 
+test('posé (gnd) : dit aux abonnés tout de suite, sans position, jusqu’au redécollage', () => {
+  const { svc, tick, at } = make();
+  const dev = { device: 'pilote-sol3', secret: SECRET };
+  const ground = (t0: number, n: number) => Array.from({ length: n }, (_, i) => [t0 + i * 3, 45.95, 6.3, 500, 0, null, 0, 1]);
+  const A = svc.ingest({ ...dev, pilot: { first: 'Zoé' }, points: flight(at() - 300, 100) });
+  const pid = Number(A.pilot);
+  const sub = newSub(svc, null, 600, null, false);
+  assert.equal(svc.live.collect(sub, at(), { snapshot: true }).pilots[0].gnd, undefined, 'en vol');
+
+  // il pose : ses derniers points de vol et le premier au sol partent ensemble
+  tick(6);
+  const cursor = sub.cursor;
+  svc.ingest({ ...dev, points: [[at() - 3, 45.9, 6.15, 1000, 8, 90, -1], ...ground(at(), 2)] });
+  const landed = at();
+  const u = svc.live.collect(sub, at()).pilots[0];
+  assert.equal(u.gnd, landed, 'l’heure de son premier point au sol');
+  assert.equal(u.pts?.length, 1, 'ses points au sol restent privés');
+  assert.equal(u.pts?.[0][2], 6.15);
+  // au sol, il continue d'envoyer : rien de plus pour les abonnés
+  tick(9);
+  svc.ingest({ ...dev, points: ground(at(), 3) });
+  assert.equal(svc.live.collect(sub, at()).pilots.length, 0);
+  assert.equal(svc.live.pilots.get(pid)!.gnd, landed);
+
+  // un abonné arrivé après le posé : sa trace, et il est dit au sol
+  const late = svc.live.collect(newSub(svc, null, 600, null, false), at(), { snapshot: true }).pilots[0];
+  assert.equal(late.trail, true);
+  assert.equal(late.gnd, landed);
+  // reprise sans état depuis avant le posé (HTTP) : le point manqué et l'état, pas toute la trace
+  const r = newSub(svc, null, 600, null, false);
+  r.cursor = cursor;
+  const back = svc.live.collect(r, at(), { snapshot: true, infer: true }).pilots[0];
+  assert.equal(back.gnd, landed);
+  assert.equal(back.trail, undefined);
+  assert.equal(back.pts?.length, 1);
+
+  // il redécolle : un point public plus récent, plus d'état au sol
+  tick(60);
+  svc.ingest({ ...dev, points: [[at(), 45.95, 6.3, 520, 9, 90, 1]] });
+  assert.equal(svc.live.collect(sub, at()).pilots[0].gnd, undefined);
+  // et repose, cette fois sans point de vol dans le même envoi : l'état part seul
+  tick(30);
+  svc.ingest({ ...dev, points: ground(at(), 1) });
+  const again = svc.live.collect(sub, at()).pilots;
+  assert.deepEqual(again, [{ id: A.pilot, gnd: at() }]);
+  assert.equal(svc.live.collect(sub, at()).pilots.length, 0, 'dit une fois');
+  // lecture sans état (curseur inchangé, rien d'autre n'est arrivé) : l'état seul, pas la trace
+  const poll = newSub(svc, null, 600, null, false);
+  const [seen] = svc.live.collect(poll, at(), { snapshot: true, infer: true }).pilots;
+  assert.deepEqual([seen.id, seen.gnd, seen.pts, seen.trail], [A.pilot, at(), undefined, undefined]);
+
+  // jamais décollé : rien à dire
+  const B = svc.ingest({ device: 'pilote-sol4', secret: SECRET, points: ground(at(), 5) });
+  assert.equal(svc.live.pilots.get(Number(B.pilot))!.gnd, 0);
+  // en SOS, ses points au sol sont publics : c'est sa position qui le dit
+  svc.setStatus({ ...dev, state: 'sos' });
+  tick(3);
+  svc.ingest({ ...dev, points: ground(at(), 1) });
+  assert.equal(svc.live.collect(newSub(svc, null, 600, null, false), at(), { snapshot: true }).pilots.find(x => x.id === A.pilot)!.gnd, undefined);
+});
+
 test('SOS sans avoir décollé : sur la carte publique tout de suite, trace au sol comprise, même hors carte par choix', () => {
   const { svc, tick, at } = make();
   const dev = { device: 'pilote-sol2', secret: SECRET };

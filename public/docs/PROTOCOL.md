@@ -92,6 +92,8 @@ publish where they wait. While the pilot is in `sos` (§7) their fixes are publi
 takes their last fix, ground ones included, when it gives no position. Send ground fixes rather than nothing: the
 family following the link sees the pilot before take-off and after landing. Fixes are sent back without `gnd`, except
 on the tracking link (§6), which marks them, and the public map only says the pilot is on the ground, never where (§11).
+Subscribers are told the same way: the first ground fix after a pilot's public fixes reaches them at once as a time,
+`gnd`, with no position (§4), so they know the pilot has landed instead of watching a marker go silent.
 
 A fix is rejected (counted in `bad`) when its time is more than 2 min in the future or older than the history
 (`retentionH`, 72 h), or its position is impossible (including 0,0). One fix per pilot per second: a second fix with
@@ -214,6 +216,7 @@ Per pilot:
 | `pts` | fixes sorted by time. **May be older than fixes you already have** (backlog of a pilot back in coverage): merge by `t`, do not just append |
 | `trail` | `pts` is the recent track of a pilot new to you (merge it the same way) |
 | `p` | profile — sent the first time and when it changes; keep it |
+| `gnd` | the pilot's app says they are **on the ground** since this time (epoch s): they landed, and no fix will come until they fly again (ground fixes are private, §1). Sent at once, alone when there is no new fix, and with every update about the pilot while it holds. It ends with the first fix newer than it. Absent: flying, or their app does not say |
 | `gone` | pilot removed (blocked, erased): delete it |
 
 A pilot that leaves your area stops being sent (you get its last fix outside the area); if it comes back, its trail

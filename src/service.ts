@@ -166,7 +166,12 @@ export class Service {
     this.live.add(p.pid, shown);
     this.dayMap.note(p.pid, shown);
     // au sol : la carte publique dit seulement qu'il y est (à pied ou en voiture), jamais où
-    if (shown.length < stored.length) this.dayMap.ground(p.pid, stored.filter(f => f.gnd));
+    // le direct dit de même qu'il vient de poser (l'heure, jamais l'endroit) : les autres n'attendent plus son silence
+    if (shown.length < stored.length) {
+      const gnd = stored.filter(f => f.gnd);
+      this.dayMap.ground(p.pid, gnd);
+      this.live.ground(p.pid, gnd.map(f => f.ts));
+    }
     this.push.onFixes(p.pid, stored, nowS, this.inSos(p.pid));
     if (Math.floor(nowS) - p.seen >= 60) { this.store.touch(p.pid, Math.floor(nowS)); p.seen = Math.floor(nowS); }
     if (stored.length) this.onFixes?.();

@@ -173,9 +173,11 @@ function merge(u) {
   for (const x of u.pilots) {
     if (x.gone) { pilots.delete(x.id); continue; }
     if (x.id === me) continue;                  // your own pilot comes back too
-    const cur = pilots.get(x.id) ?? { p: null, pts: new Map() };
+    const cur = pilots.get(x.id) ?? { p: null, pts: new Map(), gnd: 0 };
     if (x.p) cur.p = x.p;                       // sent once, and when it changes
     for (const f of x.pts ?? []) cur.pts.set(f[0], f);   // by time, see below
+    if (x.gnd) cur.gnd = x.gnd;                 // landed at that time: draw them on the ground
+    else if (x.pts?.some(f => f[0] > cur.gnd)) cur.gnd = 0;   // a newer fix: flying again
     pilots.set(x.id, cur);
   }
 }
@@ -185,7 +187,8 @@ Three things catch people out:
 
 - **Merge by time, do not append.** `pts` may be older than what you have: a pilot back in coverage sends their backlog,
   and it fills the gap in their track everywhere.
-- **An update can have no fixes.** A pilot who landed sends none, but their `p` still arrives with their state.
+- **An update can have no fixes.** A pilot who landed sends none, but their `p` still arrives with their state, and
+  `gnd` says they are on the ground as soon as their app knows it: do not wait for their silence to tell.
 - **Remove pilots yourself** when their last fix gets old. The server only says `gone` for a pilot blocked or erased.
 
 Send a new `sub` when your pilot has moved a quarter of the radius, not at every fix. Leave out `since`: on the same
