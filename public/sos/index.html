@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex, nofollow">
   <meta name="referrer" content="no-referrer">
   <title>Pilotes en difficulté</title>
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V" crossorigin="anonymous">
+  <link rel="stylesheet" href="/vendor/maplibre-gl-6.20.0/maplibre-gl.css">
   <link rel="stylesheet" href="/sos/sos.css">
 </head>
 <body>
@@ -17,7 +17,6 @@
     <p id="empty" hidden></p>
     <ul id="list"></ul>
   </section>
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj" crossorigin="anonymous"></script>
-  <script src="/sos/sos.js"></script>
+  <script type="module" src="/lib/maplibre.js" id="boot" data-load="/sos/sos.js"></script>
 </body>
 </html>
