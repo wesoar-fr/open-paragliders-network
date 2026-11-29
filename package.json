@@ -5,7 +5,9 @@
   "license": "ISC",
   "description": "Serveur de livetracking ouvert du vol libre : positions des pilotes en direct, trace rejouée après une coupure réseau, 72 h d'historique, carte de back-office",
   "type": "module",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.ts",
     "dev": "node --disable-warning=ExperimentalWarning --watch src/server.ts",
@@ -16,10 +18,10 @@
     "local": "node --disable-warning=ExperimentalWarning tools/local.ts"
   },
   "dependencies": {
-    "ws": "8.23.0"
+    "ws": "8.23.1"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "@types/ws": "8.18.2",
     "typescript": "7.0.2"
   }
