@@ -164,8 +164,9 @@ export class Api {
     if (m === 'GET' && path === '/api/v1/pilots') return this.json(req, res, 200, svc.searchPilots(q.get('q') ?? ''));
     const pm = /^\/api\/v1\/pilots\/(\d+)(\/track)?$/.exec(path);
     if (m === 'GET' && pm) {
+      // seulement un pilote qui partage en ce moment et n'a pas refusé la carte publique : sinon, comme inconnu
       const pid = Number(pm[1]), p = svc.live.pilots.get(pid);
-      if (!p || p.blocked) throw new HttpError(404, 'unknown-pilot');
+      if (!p || !svc.sharing(pid)) throw new HttpError(404, 'unknown-pilot');
       const last = svc.live.last(pid) ?? svc.store.lastFix(pid);
       if (!pm[2]) return this.json(req, res, 200, { id: pm[1], p: p.profile, last: last ? wire(last) : null });
       const { from, to, step } = window(q, svc.now(), svc.cfg.retentionH);

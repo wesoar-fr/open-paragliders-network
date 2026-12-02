@@ -416,9 +416,9 @@ test('carte publique : vols du jour sans clé, dernier vol seulement, pilote cac
   assert.match(await page.text(), /<html/);
 });
 
-test('recherche de pilotes par le nom : clé, 3 lettres, accents, sans position, ni bloqué ni caché', async () => {
+test('recherche de pilotes par le nom : clé, 3 lettres, accents, sans position, ni bloqué ni caché ni silencieux', async () => {
   const mk = (n: number, pilot: Record<string, unknown>) => ({ device: `recherche-${n}`, secret: SECRET, pilot });
-  const a = mk(1, { first: 'Zébulon', last: 'Quéméner', brand: 'Gin', wing: 'Leopard', ids: { flarm: 'DDA001' } });
+  const a = mk(1, { first: 'Zébulon', last: 'Quéméner', brand: 'Gin', wing: 'Leopard', ids: { flarm: 'DDA001', puretrack: 'pt-zeb', xcontest: 'zeb' } });
   const b = mk(2, { first: 'Zebulon', last: 'Quemener-Dupré' });
   const c = mk(3, { first: 'Zébulon', last: 'Quéméner', public: false });
   const d = mk(4, { first: 'Zébulon', last: 'Quéméner' });
@@ -436,12 +436,33 @@ test('recherche de pilotes par le nom : clé, 3 lettres, accents, sans position,
   const r = await (await get('/api/v1/pilots?q=ZEB%20quem')).json();
   assert.deepEqual(r.pilots.map((x: any) => x.id).sort(), [ia, ib].sort(), 'ni caché ni bloqué');
   const x = r.pilots.find((p: any) => p.id === ia);
-  assert.deepEqual(x.p, { first: 'Zébulon', last: 'Quéméner', brand: 'Gin', wing: 'Leopard', type: 'paraglider', ids: { flarm: 'DDA001' } });
+  assert.deepEqual(x.p, { first: 'Zébulon', last: 'Quéméner', brand: 'Gin', wing: 'Leopard', type: 'paraglider', ids: { flarm: 'DDA001' } }, 'des identifiants, ceux des radios seulement');
+  assert.equal(r.more, undefined);
   assert.equal(x.seen % 3600, 0, 'vu à l’heure près');
   assert.ok(x.seen <= now() && x.seen > now() - 7200);
   assert.ok(!/"lat"|"lon"|"pts"|recherche-|"app"/.test(JSON.stringify(r)), 'ni position, ni appareil, ni logiciel');
   // chaque mot tapé commence un mot du nom
   assert.deepEqual((await (await get('/api/v1/pilots?q=dupre')).json()).pilots.map((p: any) => p.id), [ib]);
   assert.deepEqual((await (await get('/api/v1/pilots?q=ulon')).json()).pilots, []);
-  assert.ok(ic);
+  // ni le pilote caché, ni le bloqué par leur id
+  assert.equal((await get(`/api/v1/pilots/${ic}`)).status, 404);
+  assert.equal((await get(`/api/v1/pilots/${id}/track`)).status, 404);
+  assert.equal((await get(`/api/v1/pilots/${ia}`)).status, 200);
+  // trop de pilotes trouvés : les plus récents gardés, et « more »
+  const one = run.svc.searchPilots('zeb quem', 1);
+  assert.equal(one.pilots.length, 1);
+  assert.equal(one.more, true);
+  // a coupé le partage : son logiciel dit public: false, il disparaît aussitôt de la recherche et de /pilots/{id}
+  await post('/api/v1/pilot', { ...a, pilot: { public: false } });
+  assert.deepEqual((await (await get('/api/v1/pilots?q=ZEB%20quem')).json()).pilots.map((x: any) => x.id), [ib]);
+  assert.equal((await get(`/api/v1/pilots/${ia}`)).status, 404);
+  assert.equal((await get(`/api/v1/pilots/${ia}/track`)).status, 404);
+  // de retour, puis silencieux plus d'un jour (gardé 90 jours) : plus trouvé, plus lu
+  await post('/api/v1/pilot', { ...a, pilot: { public: true } });
+  assert.equal((await get(`/api/v1/pilots/${ia}`)).status, 200);
+  run.svc.store.touch(Number(ia), now() - 86400 - 60);
+  run.svc.store.touch(Number(ib), now() - 86400 - 60);
+  assert.deepEqual((await (await get('/api/v1/pilots?q=ZEB%20quem')).json()).pilots, []);
+  assert.equal((await get(`/api/v1/pilots/${ia}`)).status, 404);
+  assert.equal((await get(`/api/v1/pilots/${ia}/track`)).status, 404);
 });

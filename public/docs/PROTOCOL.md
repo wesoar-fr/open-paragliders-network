@@ -112,7 +112,7 @@ What other pilots see:
 `wing` (« Ozone Zeno 2 ») stays valid. `type`: `paraglider`, `hangglider`, `sailplane`, `paramotor`, `other`. `ids`: the pilot's identifiers on other networks,
 so that apps receiving several networks show them once: `{ "flarm": "DD1234", "fanet": "…", "ogn": "…", "puretrack": "…",
 "xcontest": "…" }` (10 at most, keys `[a-z0-9_-]`, send `{}` to clear them). `public`: `false` keeps the pilot off the
-public web map (§11) and out of the name search (§3), `true` puts them back; absent, the last value stays (on by default). Other apps and the tracking
+public web map (§11), out of the name search and of `GET /api/v1/pilots/{id}` (§3), `true` puts them back (send `false` when your pilot turns sharing off); absent, the last value stays (on by default). Other apps and the tracking
 link still show the pilot. `status` is set by the server (§7). On upload, missing fields keep their value, an
 empty string clears it; `name` (full name) is accepted instead of `first`/`last`. Send the profile with the first
 upload and whenever the pilot changes it (it is cheap to send it every time).
@@ -229,12 +229,16 @@ Other reads:
   (last position) per pilot, profile in `properties`. For web maps and quick integrations.
 - `GET /api/v1/pilots?q=zoe%20mar` — find pilots by name, flying or not (to add a friend). Each word typed must start a
   word of the name (`first` + `last`); accents, case and punctuation are ignored; 3 letters at least, else `400 bad-query`.
-  At most 20 pilots, the latest seen first, never a pilot blocked or with `public: false`:
+  Only pilots sharing now: they sent a fix in the last 24 h, are not blocked and their profile does not say
+  `public: false` (an app sends `public: false` when its pilot turns sharing off, so they are gone at once). At most 20,
+  the latest seen first, chosen among all the matches; `more: true` when there were others (ask for more letters):
   `{ "now": 1793440060, "pilots": [{ "id": "42", "p": { "first": "Zoé", "last": "Martin", "brand": "Ozone", "wing": "Zeno 2 MS", "type": "paraglider", "ids": { "flarm": "DD1234" } }, "seen": 1793437200 }] }`.
-  `seen`: when the pilot last sent anything, rounded down to the hour. No position, no app, no device. Keep `id` and
-  `p.ids` to recognise the pilot when they fly; two pilots may have the same name.
-- `GET /api/v1/pilots/{id}` — profile and last fix.
-- `GET /api/v1/pilots/{id}/track?from=&to=&step=` — the stored track (up to 72 h), `step` = one fix per N s.
+  `seen`: when the pilot last sent anything, rounded down to the hour. No position, no app, no device; of `p.ids`, the
+  radio ones only (`flarm`, `fanet`, `ogn`). Keep `id` and `p.ids` to recognise the pilot when they fly; two pilots
+  may have the same name.
+- `GET /api/v1/pilots/{id}` — profile and last fix. Same pilots as the search: one not sharing now (silent for 24 h,
+  `public: false`) or blocked is `404 unknown-pilot`.
+- `GET /api/v1/pilots/{id}/track?from=&to=&step=` — the stored track (up to 72 h), `step` = one fix per N s; same rule.
 - `GET /api/v1` — server description: `protocol`, `retentionH`, `liveWindowS`, `minEvery`, `maxBatch`,
   `appKeyRequired`… (no key needed).
 
@@ -497,7 +501,7 @@ forgotten after 90 days. `POST /api/v1/forget` deletes everything at once. Apps 
 show which name is published, offer « forget me », tell the pilot that anyone holding their tracking link sees
 their position and every track the server keeps, that their name, wing, position and the track of their last flight of
 the day are on the public map unless `public` is `false`, that apps can find them by name (their profile and the hour they were last
-seen, never their position) unless `public` is `false`, that « needs help » makes their name and position public, and that people holding the link can be notified of their
+seen, never their position) while they share (a fix in the last 24 h, `public` not `false`), that « needs help » makes their name and position public, and that people holding the link can be notified of their
 take-offs, landings and alerts.
 
 ---

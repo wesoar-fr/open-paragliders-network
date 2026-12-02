@@ -33,7 +33,13 @@ const MAX_SOS = 200;
 /** recherche de pilotes par leur nom : lettres tapées au moins, réponses au plus, noms regardés au plus avant le tri,
  *  et « vu » arrondi à l'heure (s) : assez pour dire « pas vu depuis hier », sans suivre le pilote à la minute */
 export const SEARCH_MIN = 3, SEARCH_MAX = 20;
-const SEARCH_SCAN = 500, SEEN_STEP = 3600;
+const SEEN_STEP = 3600;
+/** « partage en ce moment » : a envoyé dans ce délai (s). Un pilote qui coupe le partage se tait ; passé ce délai (ou
+ *  aussitôt, quand son logiciel envoie public: false), ni la recherche par le nom ni GET /pilots/{id} ne le donnent plus,
+ *  même si le serveur garde son profil PILOT_TTL_DAYS jours */
+export const SHARING_S = 86400;
+/** des identifiants des autres réseaux, la recherche ne rend que ceux des radios (reconnaître l'ami quand il vole) */
+const RADIO_IDS = ['flarm', 'fanet', 'ogn'];
 /** les mots d'un nom, sans accents, casse ni ponctuation */
 const words = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
@@ -302,6 +308,9 @@ export class Service {
   /** sur la carte publique : un pilote connu, pas bloqué, qui ne l'a pas refusée */
   onMap(pid: number) { const p = this.live.pilots.get(pid); return !!p && !p.blocked && p.profile.public !== false; }
 
+  /** trouvé par la recherche et lu par GET /pilots/{id} : sur la carte publique, et partage en ce moment (SHARING_S) */
+  sharing(pid: number, nowS = this.now()) { return this.onMap(pid) && nowS - (this.store.pilotById(pid)?.seen ?? 0) < SHARING_S; }
+
   /**
    * la carte publique : chaque pilote du jour avec son dernier point, son dernier vol (début, fin, distances) et, en
    * vol, sa traîne. Le profil sans logiciel, appareil ni identifiants des autres réseaux.
@@ -346,22 +355,27 @@ export class Service {
    * les pilotes dont le nom a, pour chaque mot tapé, un mot qui commence ainsi (« zo mar » trouve Zoé Martin ; accents,
    * casse et ponctuation ignorés), ceux vus le plus récemment d'abord. Pour retrouver un ami qui ne vole pas : son
    * profil comme le reçoivent les logiciels (identifiants des autres réseaux compris), son type, quand il a envoyé pour
-   * la dernière fois à l'heure près ; jamais de position. Sans les pilotes bloqués ni ceux qui ont refusé la carte publique
+   * la dernière fois à l'heure près ; jamais de position. Seulement ceux qui partagent en ce moment (sharing) ; des
+   * identifiants des autres réseaux, ceux des radios seulement. Tous les pilotes trouvés sont triés avant d'en garder
+   * `max` ; `more` : il y en avait d'autres (le logiciel demande de préciser)
    */
   searchPilots(q: string, max = SEARCH_MAX) {
     const typed = words(q);
     if (typed.join('').length < SEARCH_MIN) throw new HttpError(400, 'bad-query', `q : ${SEARCH_MIN} lettres au moins`);
-    const found: { pid: number; profile: Profile }[] = [];
+    const nowS = this.now(), found: { pid: number; profile: Profile; seen: number }[] = [];
     for (const p of this.live.pilots.values()) {
       if (p.blocked || p.profile.public === false) continue;
       const w = words(`${p.profile.first} ${p.profile.last}`);
-      if (w.length && typed.every(x => w.some(y => y.startsWith(x)))) found.push({ pid: p.pid, profile: p.profile });
-      if (found.length >= SEARCH_SCAN) break;
+      if (!w.length || !typed.every(x => w.some(y => y.startsWith(x)))) continue;
+      const seen = this.store.pilotById(p.pid)?.seen ?? 0;
+      if (nowS - seen < SHARING_S) found.push({ pid: p.pid, profile: p.profile, seen });
     }
-    const out = found.map(({ pid, profile: { first, last, brand, wing, type, ids } }) => ({
-      id: String(pid), p: { first, last, brand, wing, type, ...(ids ? { ids } : {}) }, seen: Math.floor((this.store.pilotById(pid)?.seen ?? 0) / SEEN_STEP) * SEEN_STEP,
-    }));
-    return { now: Math.floor(this.now()), pilots: out.sort((a, b) => b.seen - a.seen || Number(a.id) - Number(b.id)).slice(0, max) };
+    found.sort((a, b) => b.seen - a.seen || a.pid - b.pid);
+    const out = found.slice(0, max).map(({ pid, seen, profile: { first, last, brand, wing, type, ids } }) => {
+      const radio = Object.fromEntries(Object.entries(ids ?? {}).filter(([k]) => RADIO_IDS.includes(k)));
+      return { id: String(pid), p: { first, last, brand, wing, type, ...(Object.keys(radio).length ? { ids: radio } : {}) }, seen: Math.floor(seen / SEEN_STEP) * SEEN_STEP };
+    });
+    return { now: Math.floor(nowS), pilots: out, ...(found.length > max ? { more: true } : {}) };
   }
 
   block(pid: number, blocked: boolean, reason = '') {

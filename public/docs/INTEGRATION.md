@@ -314,12 +314,14 @@ letters at least):
 
 ```js
 const r = await fetch(`${base}/api/v1/pilots?q=${encodeURIComponent(text)}`, { headers: { "X-App-Key": key } });
-// { now, pilots: [{ id, p: { first, last, brand, wing, type, ids }, seen }] }, the latest seen first, 20 at most
+// { now, pilots: [{ id, p: { first, last, brand, wing, type, ids }, seen }], more? }, the latest seen first, 20 at most
 ```
 
 No position comes back, and `seen` is rounded to the hour. Show the wing and when each was seen: two pilots can have the
-same name. Keep the friend by `id` (and `p.ids`), not by name, so that a namesake never becomes them. Pilots with
-`public: false` are not found.
+same name. Keep the friend by `id` (and `p.ids`), not by name, so that a namesake never becomes them. `more: true`:
+other pilots matched, ask for more letters. Only pilots sharing now are found (a fix in the last 24 h, not
+`public: false`): when your pilot turns sharing off, send `POST /api/v1/pilot` with `"pilot": { "public": false }`
+so they are no longer found, and `public: true` again with their profile when they turn it back on.
 
 ## Already speaking LiveTrack24?
 
