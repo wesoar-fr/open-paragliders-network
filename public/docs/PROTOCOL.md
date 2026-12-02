@@ -27,6 +27,7 @@ seconds (UTC). CORS is open, except on the back-office.
 | `POST /api/v1/pilot` | yes | change the profile |
 | `GET /api/v1/live` | yes | the pilots around (polling) |
 | `GET /api/v1/live.geojson` | yes | the same in GeoJSON |
+| `GET /api/v1/pilots?q=` | yes | find pilots by name (no position) |
 | `GET /api/v1/pilots/{id}`, `/track` | yes | one pilot, their stored track |
 | `wss://<server>/api/v1/ws` | yes | everything above, pushed |
 | `POST /api/v1/share` | yes | create or replace the tracking link |
@@ -111,7 +112,7 @@ What other pilots see:
 `wing` (« Ozone Zeno 2 ») stays valid. `type`: `paraglider`, `hangglider`, `sailplane`, `paramotor`, `other`. `ids`: the pilot's identifiers on other networks,
 so that apps receiving several networks show them once: `{ "flarm": "DD1234", "fanet": "…", "ogn": "…", "puretrack": "…",
 "xcontest": "…" }` (10 at most, keys `[a-z0-9_-]`, send `{}` to clear them). `public`: `false` keeps the pilot off the
-public web map (§11), `true` puts them back; absent, the last value stays (on by default). Other apps and the tracking
+public web map (§11) and out of the name search (§3), `true` puts them back; absent, the last value stays (on by default). Other apps and the tracking
 link still show the pilot. `status` is set by the server (§7). On upload, missing fields keep their value, an
 empty string clears it; `name` (full name) is accepted instead of `first`/`last`. Send the profile with the first
 upload and whenever the pilot changes it (it is cheap to send it every time).
@@ -226,6 +227,12 @@ Other reads:
 
 - `GET /api/v1/live.geojson?…` — same parameters, a GeoJSON `FeatureCollection`: a `LineString` (track) and a `Point`
   (last position) per pilot, profile in `properties`. For web maps and quick integrations.
+- `GET /api/v1/pilots?q=zoe%20mar` — find pilots by name, flying or not (to add a friend). Each word typed must start a
+  word of the name (`first` + `last`); accents, case and punctuation are ignored; 3 letters at least, else `400 bad-query`.
+  At most 20 pilots, the latest seen first, never a pilot blocked or with `public: false`:
+  `{ "now": 1793440060, "pilots": [{ "id": "42", "p": { "first": "Zoé", "last": "Martin", "brand": "Ozone", "wing": "Zeno 2 MS", "type": "paraglider", "ids": { "flarm": "DD1234" } }, "seen": 1793437200 }] }`.
+  `seen`: when the pilot last sent anything, rounded down to the hour. No position, no app, no device. Keep `id` and
+  `p.ids` to recognise the pilot when they fly; two pilots may have the same name.
 - `GET /api/v1/pilots/{id}` — profile and last fix.
 - `GET /api/v1/pilots/{id}/track?from=&to=&step=` — the stored track (up to 72 h), `step` = one fix per N s.
 - `GET /api/v1` — server description: `protocol`, `retentionH`, `liveWindowS`, `minEvery`, `maxBatch`,
@@ -447,7 +454,7 @@ HTTP errors are JSON: `{ "ok": false, "error": "<code>", "message": "…" }`.
 
 | status | code | what to do |
 |---|---|---|
-| 400 | `bad-json`, `bad-device`, `bad-secret`, `bad-points`, `bad-area`, `bad-token`, `bad-state` | fix the request; drop the batch |
+| 400 | `bad-json`, `bad-device`, `bad-secret`, `bad-points`, `bad-area`, `bad-token`, `bad-state`, `bad-query` | fix the request; drop the batch |
 | 401 | `app-key-required` | key missing, unknown or revoked |
 | 401 | `device-required` | WebSocket: `pts` or `pilot` without `device` and `secret` in `hello` |
 | 403 | `device-taken` | wrong secret for this device: new device id |
@@ -489,7 +496,8 @@ Fixes are kept 72 h (less when the disk is full: the oldest go first), then dele
 forgotten after 90 days. `POST /api/v1/forget` deletes everything at once. Apps must let the pilot choose to share,
 show which name is published, offer « forget me », tell the pilot that anyone holding their tracking link sees
 their position and every track the server keeps, that their name, wing, position and the track of their last flight of
-the day are on the public map unless `public` is `false`, that « needs help » makes their name and position public, and that people holding the link can be notified of their
+the day are on the public map unless `public` is `false`, that apps can find them by name (their profile and the hour they were last
+seen, never their position) unless `public` is `false`, that « needs help » makes their name and position public, and that people holding the link can be notified of their
 take-offs, landings and alerts.
 
 ---

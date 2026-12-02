@@ -415,3 +415,33 @@ test('carte publique : vols du jour sans clé, dernier vol seulement, pilote cac
   assert.equal(page.status, 200);
   assert.match(await page.text(), /<html/);
 });
+
+test('recherche de pilotes par le nom : clé, 3 lettres, accents, sans position, ni bloqué ni caché', async () => {
+  const mk = (n: number, pilot: Record<string, unknown>) => ({ device: `recherche-${n}`, secret: SECRET, pilot });
+  const a = mk(1, { first: 'Zébulon', last: 'Quéméner', brand: 'Gin', wing: 'Leopard', ids: { flarm: 'DDA001' } });
+  const b = mk(2, { first: 'Zebulon', last: 'Quemener-Dupré' });
+  const c = mk(3, { first: 'Zébulon', last: 'Quéméner', public: false });
+  const d = mk(4, { first: 'Zébulon', last: 'Quéméner' });
+  await post('/api/v1/points', { ...a, points: [[now() - 5, 44.1, 5.1, 1000, 10, 0, 0]] });
+  for (const x of [b, c, d]) await post('/api/v1/pilot', x);
+  const idOf = async (x: typeof a) => (await (await post('/api/v1/pilot', x)).json()).pilot as string;
+  const [ia, ib, ic, id] = [await idOf(a), await idOf(b), await idOf(c), await idOf(d)];
+  run.svc.block(Number(id), true);
+
+  assert.equal((await get('/api/v1/pilots?q=zeb', {})).status, 401, 'clé exigée');
+  const short = await get('/api/v1/pilots?q=z%20q');
+  assert.equal(short.status, 400);
+  assert.equal((await short.json()).error, 'bad-query');
+
+  const r = await (await get('/api/v1/pilots?q=ZEB%20quem')).json();
+  assert.deepEqual(r.pilots.map((x: any) => x.id).sort(), [ia, ib].sort(), 'ni caché ni bloqué');
+  const x = r.pilots.find((p: any) => p.id === ia);
+  assert.deepEqual(x.p, { first: 'Zébulon', last: 'Quéméner', brand: 'Gin', wing: 'Leopard', type: 'paraglider', ids: { flarm: 'DDA001' } });
+  assert.equal(x.seen % 3600, 0, 'vu à l’heure près');
+  assert.ok(x.seen <= now() && x.seen > now() - 7200);
+  assert.ok(!/"lat"|"lon"|"pts"|recherche-|"app"/.test(JSON.stringify(r)), 'ni position, ni appareil, ni logiciel');
+  // chaque mot tapé commence un mot du nom
+  assert.deepEqual((await (await get('/api/v1/pilots?q=dupre')).json()).pilots.map((p: any) => p.id), [ib]);
+  assert.deepEqual((await (await get('/api/v1/pilots?q=ulon')).json()).pilots, []);
+  assert.ok(ic);
+});

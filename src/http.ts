@@ -160,6 +160,8 @@ export class Api {
       const u = this.liveQuery(q);
       return this.json(req, res, 200, path.endsWith('.geojson') ? toGeoJson(svc, u) : u);
     }
+    // retrouver un pilote par son nom, même s'il ne vole pas (ajouter un ami) : profil, sans position
+    if (m === 'GET' && path === '/api/v1/pilots') return this.json(req, res, 200, svc.searchPilots(q.get('q') ?? ''));
     const pm = /^\/api\/v1\/pilots\/(\d+)(\/track)?$/.exec(path);
     if (m === 'GET' && pm) {
       const pid = Number(pm[1]), p = svc.live.pilots.get(pid);

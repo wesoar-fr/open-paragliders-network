@@ -30,6 +30,12 @@ const IP_BAN_S = 86400;
 const JOURNAL_S = 30 * 86400;
 /** alertes montrées au plus sur la page publique */
 const MAX_SOS = 200;
+/** recherche de pilotes par leur nom : lettres tapées au moins, réponses au plus, noms regardés au plus avant le tri,
+ *  et « vu » arrondi à l'heure (s) : assez pour dire « pas vu depuis hier », sans suivre le pilote à la minute */
+export const SEARCH_MIN = 3, SEARCH_MAX = 20;
+const SEARCH_SCAN = 500, SEEN_STEP = 3600;
+/** les mots d'un nom, sans accents, casse ni ponctuation */
+const words = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 export class HttpError extends Error {
   readonly status: number;
@@ -334,6 +340,28 @@ export class Service {
     const after = since !== null && since !== '' && Number.isFinite(Number(since)) ? Number(since) + 1 : null;
     const pts = (after === null ? this.store.trackThin(id, t0, nowS + 120, MAP_STEP, sos) : this.store.track(id, Math.max(t0, after), nowS + 120, 100000, 0, sos)).map(wire);
     return { id: String(id), p: publicProfile(this.live.pilots.get(id)!.profile), now: nowS, t0, ...(f?.flight ? { t1: f.flight.t1 } : {}), pts };
+  }
+
+  /**
+   * les pilotes dont le nom a, pour chaque mot tapé, un mot qui commence ainsi (« zo mar » trouve Zoé Martin ; accents,
+   * casse et ponctuation ignorés), ceux vus le plus récemment d'abord. Pour retrouver un ami qui ne vole pas : son
+   * profil comme le reçoivent les logiciels (identifiants des autres réseaux compris), son type, quand il a envoyé pour
+   * la dernière fois à l'heure près ; jamais de position. Sans les pilotes bloqués ni ceux qui ont refusé la carte publique
+   */
+  searchPilots(q: string, max = SEARCH_MAX) {
+    const typed = words(q);
+    if (typed.join('').length < SEARCH_MIN) throw new HttpError(400, 'bad-query', `q : ${SEARCH_MIN} lettres au moins`);
+    const found: { pid: number; profile: Profile }[] = [];
+    for (const p of this.live.pilots.values()) {
+      if (p.blocked || p.profile.public === false) continue;
+      const w = words(`${p.profile.first} ${p.profile.last}`);
+      if (w.length && typed.every(x => w.some(y => y.startsWith(x)))) found.push({ pid: p.pid, profile: p.profile });
+      if (found.length >= SEARCH_SCAN) break;
+    }
+    const out = found.map(({ pid, profile: { first, last, brand, wing, type, ids } }) => ({
+      id: String(pid), p: { first, last, brand, wing, type, ...(ids ? { ids } : {}) }, seen: Math.floor((this.store.pilotById(pid)?.seen ?? 0) / SEEN_STEP) * SEEN_STEP,
+    }));
+    return { now: Math.floor(this.now()), pilots: out.sort((a, b) => b.seen - a.seen || Number(a.id) - Number(b.id)).slice(0, max) };
   }
 
   block(pid: number, blocked: boolean, reason = '') {

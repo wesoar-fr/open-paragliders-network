@@ -307,6 +307,20 @@ identifiers, and you receive them in `p.ids`:
 Merge a contact whose identifier is listed there. Send your own pilot's identifiers too, so that other apps can do the
 same. Nothing checks them: use them to merge pilots who are close together, not to identify anyone.
 
+## Find a friend by name
+
+To let your pilot add a friend who is not flying now, search the server as they type (wait until they pause, 3
+letters at least):
+
+```js
+const r = await fetch(`${base}/api/v1/pilots?q=${encodeURIComponent(text)}`, { headers: { "X-App-Key": key } });
+// { now, pilots: [{ id, p: { first, last, brand, wing, type, ids }, seen }] }, the latest seen first, 20 at most
+```
+
+No position comes back, and `seen` is rounded to the hour. Show the wing and when each was seen: two pilots can have the
+same name. Keep the friend by `id` (and `p.ids`), not by name, so that a namesake never becomes them. Pilots with
+`public: false` are not found.
+
 ## Already speaking LiveTrack24?
 
 Apps that can send to a LiveTrack24 server with a custom address (XCSoar, LK8000…) can **send** today with no code: set
