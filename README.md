@@ -135,4 +135,4 @@ développeurs et son exemple (`public/docs/`) sont sous la même licence.
 
 MapLibre GL JS, servi depuis `public/vendor/maplibre-gl-6.14.0/`, reste sous sa licence BSD à 3 clauses (`LICENSE.txt`
 du même dossier). Les fonds de carte viennent d'OpenFreeMap (© OpenMapTiles, données © contributeurs OpenStreetMap,
-ODbL) et le relief des Mapzen Terrain Tiles : leurs mentions sont affichées sur chaque carte.
+ODbL) et le relief de Mapterhorn (données ouvertes de chaque pays, Copernicus GLO-30 ailleurs) : leurs mentions sont affichées sur chaque carte.

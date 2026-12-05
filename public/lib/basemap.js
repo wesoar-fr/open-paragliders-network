@@ -1,12 +1,17 @@
 // Le fond de carte « Naturel » de WS Nav pour les cartes du serveur (back-office, carte publique, lien de suivi) :
 // couleurs vues d'avion (forêts sombres, alpages, éboulis, neige, lacs profonds), ombrage « Lisible » à quatre lumières, courbes de niveau, sommets, et le relief en
-// 3D avec son ciel. OpenMapTiles (OpenFreeMap) et les tuiles d'altitude Mapzen, sans clé. Le relief sert une seule fois
-// ses tuiles à la teinte, à l'ombrage et aux courbes.
+// 3D avec son ciel. OpenMapTiles (OpenFreeMap) et le relief de Mapterhorn, celui de l'appli WS Nav, sans clé. Le relief
+// sert une seule fois ses tuiles à la teinte, à l'ombrage et aux courbes.
 'use strict';
 
 const OMT = 'https://tiles.openfreemap.org/planet';
-const DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
-const DEM_CREDIT = 'Relief <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Mapzen Terrain Tiles</a> (AWS Open Data)';
+/** tuiles Terrarium de 512 px en WebP : les données ouvertes de chaque pays (IGN RGE ALTI, swissALTI3D…), Copernicus
+ *  GLO-30 ailleurs. Leur zoom 12 (≈ 13 m à 46° N) existe partout ; le 13 seulement où un pays donne plus fin (404
+ *  ailleurs), il n'est pas demandé. Jusqu'au 05/12/2026 : Mapzen (256 px, ≈ 27 m, surtout SRTM), dont le relief était
+ *  par endroits 10 à 15 m plus bas que celui de l'appli : un pilote au sol y paraissait en l'air */
+const DEM_URL = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
+const DEM_TILE = 512, DEM_MAXZOOM = 12;
+const DEM_CREDIT = 'Relief <a href="https://mapterhorn.com/attribution">© Mapterhorn</a>';
 /** relief à sa vraie hauteur (demande du 04/11 : plus d’exagération) ; les pilotes en 3D suivent la même échelle */
 const EXAGGERATION = 1;
 /** finesse du dessin, au plus 2 pixels par point comme dans l'appli : au-delà (écrans 2,3 à 3,5) la carte en 3D demande
@@ -17,7 +22,7 @@ const GROUND = '#93A566';
 /** inclinaison de la vue 3D, et la plus forte permise */
 const PITCH_3D = 62, MAX_PITCH = 75;
 
-const demSource = new mlcontour.DemSource({ url: DEM_URL, encoding: 'terrarium', maxzoom: 12, worker: true, cacheSize: 120, timeoutMs: 15000 });
+const demSource = new mlcontour.DemSource({ url: DEM_URL, encoding: 'terrarium', maxzoom: DEM_MAXZOOM, worker: true, cacheSize: 120, timeoutMs: 15000 });
 demSource.setupMaplibre(maplibregl);
 
 const contourTiles = demSource.contourProtocolUrl({
@@ -48,8 +53,8 @@ function baseStyle() {
     glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
     sources: {
       openmaptiles: { type: 'vector', url: OMT, attribution: 'OpenFreeMap © OpenMapTiles · données <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>' },
-      dem: { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: 256, maxzoom: 12, attribution: DEM_CREDIT },
-      'dem-3d': { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: 256, maxzoom: 12 },
+      dem: { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: DEM_TILE, maxzoom: DEM_MAXZOOM, attribution: DEM_CREDIT },
+      'dem-3d': { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: DEM_TILE, maxzoom: DEM_MAXZOOM },
       contours: { type: 'vector', tiles: [contourTiles], maxzoom: 15 },
     },
     // brume et ciel de la vue 3D : ils donnent la profondeur aux crêtes lointaines
