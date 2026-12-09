@@ -83,6 +83,10 @@ export class Live {
 
   readonly windowS: number;
   readonly maxJournal: number;
+  /** les points arrivés après un curseur, pilote par pilote, triés et mis au format d'envoi : les abonnés servis au même
+   *  tour ont presque tous le même curseur (1000 pilotes, 1000 abonnés : sans cela le journal était relu par chacun) */
+  private sinceCache = new Map<number, Map<number, { fixes: Fix[]; wired: WireFix[] }>>();
+  private sinceAt = -1;
 
   constructor(windowS: number, startSeq = 0, maxJournal = 3_000_000) {
     this.windowS = windowS;
@@ -191,6 +195,25 @@ export class Live {
     return i < t.length ? t.slice(i) : [t[t.length - 1]];
   }
 
+  /** les points de numéro > since, par pilote (voir sinceCache) ; à ne pas modifier : partagés entre abonnés */
+  private after(since: number) {
+    // un point de plus, ou le début du journal oublié : tout est à refaire
+    const at = this.journal.length * 4_000_000_000 + this.head;
+    if (at !== this.sinceAt) { this.sinceCache.clear(); this.sinceAt = at; }
+    let groups = this.sinceCache.get(since);
+    if (groups) return groups;
+    groups = new Map();
+    for (let i = lowerBound(this.journal, this.head, since + 1, bySeq); i < this.journal.length; i++) {
+      const f = this.journal[i];
+      const g = groups.get(f.pid);
+      if (g) g.fixes.push(f); else groups.set(f.pid, { fixes: [f], wired: [] });
+    }
+    for (const g of groups.values()) g.wired = g.fixes.sort((a, b) => a.ts - b.ts).map(wire);
+    if (this.sinceCache.size > 64) this.sinceCache.clear();
+    this.sinceCache.set(since, groups);
+    return groups;
+  }
+
   /** le curseur peut reprendre (sinon : image complète) */
   resumable(since: number) { return since >= this.floor && since <= this.seq; }
 
@@ -216,13 +239,7 @@ export class Live {
     const trailOf = (p: LivePilot) => { out.set(p.pid, { id: String(p.pid), pts: this.trail(p, nowS, sub.trailS).map(wire), trail: true }); sub.known.set(p.pid, -1); };
 
     // 1. ce qui est arrivé depuis le curseur, pilote par pilote
-    const groups = new Map<number, Fix[]>();
-    for (let i = lowerBound(this.journal, this.head, since + 1, bySeq); i < this.journal.length; i++) {
-      const f = this.journal[i];
-      const g = groups.get(f.pid);
-      if (g) g.push(f); else groups.set(f.pid, [f]);
-    }
-    for (const [pid, fixes] of groups) {
+    for (const [pid, { wired }] of this.after(since)) {
       const p = this.pilots.get(pid);
       if (!p || !visible(p)) continue;
       const last = p.track[p.track.length - 1];
@@ -230,7 +247,7 @@ export class Live {
       const inside = inBox(sub.bbox, last.lat, last.lon);
       if (!sub.known.has(pid) && opts.infer && this.hadAt(p, since, sub, nowS)) sub.known.set(pid, -1);
       if (sub.known.has(pid)) {
-        out.set(pid, { id: String(pid), pts: fixes.sort((a, b) => a.ts - b.ts).map(wire) });
+        out.set(pid, { id: String(pid), pts: wired });
         // sorti de la zone : plus suivi (sa trace reviendra s'il y rentre)
         if (!inside) sub.known.delete(pid);
       } else if (inside && fresh(last)) trailOf(p);
