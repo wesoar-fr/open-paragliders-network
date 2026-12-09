@@ -171,7 +171,18 @@ async function tick() {
   setTimeout(tick, 5000);
 }
 
+/** un clic sur le pilote (son icône en 2D, en l'air en 3D) ou sur son état n'est pas pour les obstacles */
+function onPilot(p) {
+  if (air3d.on) return !!air3d.pick(p, true);
+  const near = m => { if (!m.getElement().isConnected) return false; const q = map.project(m.getLngLat()); return Math.hypot(q.x - p.x, q.y - p.y) < 20; };
+  return near(marker) || near(flagMark);
+}
+
 map.on('load', () => {
+  // les obstacles (obstacles.js) comme sur la carte publique, sous la trace et le pilote
+  fetch('/api/v1').then(r => r.json()).then(d => {
+    if (typeof d.obstacles === 'string' && /^https:\/\//.test(d.obstacles)) new ObstacleLayer(map, d.obstacles, { before: 'track-case', busy: onPilot });
+  }).catch(() => { /* sans obstacles */ });
   map.addSource('track', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'track-case', type: 'line', source: 'track', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['+', ['get', 'w'], 3], 'line-opacity': 0.7 } });
   map.addLayer({ id: 'track', type: 'line', source: 'track', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'w'] } });
