@@ -2,15 +2,17 @@
 // les données reçues par l'appli gérées par le serveur Node.js ») sous /data/ :
 //   /data/obstacles/<carré>.json, /data/obstacles/ch/<carré>.json, /data/sites/<carré>.json
 //       paquets d'obstacles (OpenStreetMap, et l'OFAC en Suisse) et de sites de vol libre par carré de 1°, avec leur
-//       index.json ; déjà compressés (gzip) dans PACKS_DIR, construits chaque semaine par OBSTACLES_BUILD (lancé d'ici)
+//       index.json ; déjà compressés (gzip) dans PACKS_DIR, construits le premier lundi du mois par OBSTACLES_BUILD (lancé d'ici)
 //   /data/airspace/<pays>_asp_v2.txt
-//       copie des espaces aériens d'openAIP, un fichier par pays, relue chaque jour (CC BY-NC 4.0 plus la permission
-//       écrite d'openAIP : jamais vendus seuls)
+//       copie des espaces aériens d'openAIP, un fichier par pays, chaque pays relu une fois par mois, quelques-uns chaque
+//       jour à tour de rôle (CC BY-NC 4.0 plus la permission écrite d'openAIP : jamais vendus seuls)
 //   /data/notam?locationLatitude=…&locationLongitude=…[&full=1]      en-tête X-WSNav-Key (NOTAM_KEYS)
 //       relais du briefing de zone de SOFIA (DGAC / SIA, Licence Ouverte 2.0), 100 NM autour du point, 48 h, au format
 //       NMS de la FAA ; une réponse par quart de degré, gardée une heure
 //   /data/zsm      en-tête X-WSNav-Key (ZSM_KEYS)
 //       les zones de sensibilité majeure de SpotAiR – FFVL (ZSM_SOURCE), lues une fois par jour au plus
+//   /data/status   public
+//       l'état de tout cela (dates des données, dernière construction, pays relus, NOTAM, ZSM), lu par la page /etat/
 // Repris des relais PHP de nav.wesoar.fr (notam.php, zsm.php, server-lib/wsnav.php) : mêmes réponses, mêmes limites.
 
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -25,7 +27,7 @@ export interface AppDataConfig {
   dir: string;
   /** les paquets en ligne : PACKS_DIR/obstacles, PACKS_DIR/sites ; vide = pas de paquets */
   packsDir: string;
-  /** le script qui reconstruit les paquets chaque lundi ; vide = jamais lancé d'ici */
+  /** le script qui reconstruit les paquets le premier lundi du mois ; vide = jamais lancé d'ici */
   buildScript: string;
   notamKeys: string[];
   zsmKeys: string[];
@@ -54,6 +56,42 @@ const ZSM_FRESH = 24 * H, ZSM_KEEP = 14 * 24 * H, ZSM_BUDGET: [number, number] =
 const RELAY_RATE = 120;
 /** paquets demandés par une IP et par minute (une synchro de 600 km en demande ~160 d'un coup) */
 const PACK_RATE = 1200;
+const DAY = 24 * H;
+/** obstacles et espaces aériens relus une fois par mois (WeSoar, 09/12/2026 : « ça sert à rien de les télécharger toutes
+ *  les semaines, une fois par mois c'est largement suffisant ») */
+export const AIRSPACE_EVERY = 30 * DAY;
+/** pays d'openAIP relus par jour : chacun une fois par mois */
+const AIR_PER_DAY = Math.ceil(OPENAIP_COUNTRIES.length * DAY / AIRSPACE_EVERY);
+/** un pays en échec est réessayé le lendemain ; un pays sans copie, 6 h après */
+const AIR_RETRY = 20 * H, AIR_MISSING_RETRY = 6 * H;
+
+// ---------------------------------------------------------------- calendrier
+
+/** le premier lundi d'un mois, à 01:17 UTC (mois hors de 0-11 : l'année d'avant ou d'après) */
+const firstMonday = (y: number, m: number) => { const dow = new Date(Date.UTC(y, m, 1)).getUTCDay(); return Date.UTC(y, m, 1 + (8 - dow) % 7, 1, 17); };
+
+/** la construction des paquets : celle qui doit avoir eu lieu (due) et la suivante */
+export function buildSlots(now: number): { due: number; next: number } {
+  const d = new Date(now), y = d.getUTCFullYear(), m = d.getUTCMonth();
+  const cur = firstMonday(y, m);
+  return now >= cur ? { due: cur, next: firstMonday(y, m + 1) } : { due: firstMonday(y, m - 1), next: cur };
+}
+
+/** la dernière lecture d'un pays d'openAIP : quand, réussie ou non, et la date de sa version (Last-Modified) */
+export interface AirCheck { at: number; ok: boolean; version?: number }
+export interface AirState { checks: Record<string, AirCheck>; day: string; n: number; last?: { at: number; got: number; same: number; bad: number } }
+
+/** les pays à relire maintenant : tous ceux qui n'ont pas encore de copie, puis, à tour de rôle, les plus anciens
+ *  relus il y a un mois ou plus (ou en échec la veille), au plus AIR_PER_DAY par jour */
+export function airspaceDue(countries: string[], have: (c: string) => boolean, st: AirState, now: number, perDay = AIR_PER_DAY): string[] {
+  const at = (c: string) => st.checks[c]?.at ?? 0;
+  const missing = countries.filter(c => !have(c) && now - at(c) >= AIR_MISSING_RETRY);
+  const left = perDay - (st.day === new Date(now).toISOString().slice(0, 10) ? st.n : 0);
+  const old = countries
+    .filter(c => have(c) && now - at(c) >= (st.checks[c] && !st.checks[c].ok ? AIR_RETRY : AIRSPACE_EVERY))
+    .sort((a, b) => at(a) - at(b));
+  return [...missing, ...old.slice(0, Math.max(0, left))];
+}
 
 // ---------------------------------------------------------------- petits outils
 
@@ -247,6 +285,9 @@ export class AppData {
   private airGz = new Map<string, { at: number; gz: Buffer }>();
   private timers: NodeJS.Timeout[] = [];
   private build: ReturnType<typeof spawn> | null = null;
+  private airRunning = false;
+  private notamOkAt = 0;
+  private statusCache: { at: number; v: unknown } | null = null;
   private salt = randomBytes(16);
   private ua: string;
 
@@ -258,7 +299,7 @@ export class AppData {
     this.ua = `OpenParaglidersNetwork-data/1.0 (${cfg.contact || 'live.wesoar.fr'})`;
   }
 
-  /** copie d'openAIP chaque jour, reconstruction des paquets chaque lundi, ménage des caches ; vérifié tous les quarts d'heure */
+  /** copie d'openAIP à tour de rôle, reconstruction des paquets le premier lundi du mois, ménage des caches ; vérifié tous les quarts d'heure */
   start() {
     const tick = () => { void this.maintain().catch(e => console.error('[data]', e)); };
     this.timers.push(setTimeout(tick, 30e3), setInterval(tick, 15 * 60e3));
@@ -266,45 +307,65 @@ export class AppData {
   stop() { for (const t of this.timers) clearTimeout(t); this.timers = []; }
 
   private async maintain(now = Date.now()) {
-    if (this.cfg.airspace && age(join(this.airDir, 'updated.txt'), now) > 23 * H) await this.mirrorAirspace();
     this.maybeBuild(now);
+    if (this.cfg.airspace && !this.airRunning) {
+      this.airRunning = true;
+      try { await this.mirrorAirspace(now); } finally { this.airRunning = false; }
+    }
     // réponses NOTAM plus vieilles que NOTAM_KEEP
     for (const f of readdirSync(this.notamDir)) if (age(join(this.notamDir, f), now) > NOTAM_KEEP) try { unlinkSync(join(this.notamDir, f)); } catch { /* déjà parti */ }
   }
 
-  /** les fichiers d'openAIP un par un (une seconde entre deux) ; un fichier n'est remplacé que s'il a changé et qu'il est complet */
-  async mirrorAirspace() {
+  private airStateFile() { return join(this.airDir, 'state.json'); }
+  private airState(): AirState {
+    try { const j = JSON.parse(readFileSync(this.airStateFile(), 'utf8')) as AirState; if (j && typeof j.checks === 'object') return j; } catch { /* jamais lu */ }
+    return { checks: {}, day: '', n: 0 };
+  }
+
+  /** les pays dus (airspaceDue) un par un, une seconde entre deux ; un fichier n'est remplacé que s'il a changé et qu'il est complet */
+  async mirrorAirspace(now = Date.now()) {
+    const st = this.airState();
+    const file = (c: string) => join(this.airDir, `${c.toLowerCase()}_asp_v2.txt`);
+    const due = airspaceDue(OPENAIP_COUNTRIES, c => existsSync(file(c)), st, now);
+    if (!due.length) return;
+    const day = new Date(now).toISOString().slice(0, 10);
+    if (st.day !== day) { st.day = day; st.n = 0; }
     let got = 0, same = 0, bad = 0;
-    for (const c of OPENAIP_COUNTRIES) {
-      const f = `${c.toLowerCase()}_asp_v2.txt`, path = join(this.airDir, f);
+    for (const c of due) {
+      const f = `${c.toLowerCase()}_asp_v2.txt`, path = file(c);
+      const had = existsSync(path);
+      if (had) st.n++;
       const headers: Record<string, string> = { 'User-Agent': this.ua };
-      if (existsSync(path)) headers['If-Modified-Since'] = new Date(statSync(path).mtimeMs).toUTCString();
+      if (had) headers['If-Modified-Since'] = new Date(statSync(path).mtimeMs).toUTCString();
+      const check: AirCheck = { at: Date.now(), ok: false, version: st.checks[c]?.version };
       try {
         const r = await fetch(OPENAIP + f, { headers, signal: AbortSignal.timeout(120e3) });
-        if (r.status === 304) same++;
+        if (r.status === 304) { same++; check.ok = true; }
         else if (r.ok) {
           const body = Buffer.from(await r.arrayBuffer());
           const len = Number(r.headers.get('content-length'));
           if (!body.length || (Number.isFinite(len) && len > 0 && !r.headers.get('content-encoding') && len !== body.length)) throw new Error('cut');
           writeWhole(path, body);
           const lm = Date.parse(r.headers.get('last-modified') ?? '');
-          if (Number.isFinite(lm)) utimesSync(path, new Date(), new Date(lm));
+          if (Number.isFinite(lm)) { utimesSync(path, new Date(), new Date(lm)); check.version = lm; }
           this.airGz.delete(f);
-          got++;
+          got++; check.ok = true;
         } else { bad++; }
       } catch { bad++; }
+      st.checks[c] = check;
+      writeWhole(this.airStateFile(), JSON.stringify(st));
       await new Promise(ok => setTimeout(ok, 1000));
     }
-    writeFileSync(join(this.airDir, 'updated.txt'), new Date().toISOString());
+    st.last = { at: Date.now(), got, same, bad };
+    writeWhole(this.airStateFile(), JSON.stringify(st));
+    this.statusCache = null;
     console.log(`[data] openAIP : ${got} mis à jour, ${same} inchangés, ${bad} en échec`);
   }
 
-  /** le lundi après 01:17 UTC, une reconstruction des paquets si celle de la semaine n'a pas réussi (une à la fois, 6 h entre deux essais) */
+  /** le premier lundi du mois après 01:17 UTC, une reconstruction des paquets si celle du mois n'a pas réussi (une à la fois, 6 h entre deux essais) */
   private maybeBuild(now: number) {
     if (!this.cfg.buildScript || this.build) return;
-    const d = new Date(now);
-    const slot = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - ((d.getUTCDay() + 6) % 7), 1, 17);
-    const due = now >= slot ? slot : slot - 7 * 24 * H;
+    const { due } = buildSlots(now);
     const okFile = join(this.cfg.dir, 'build-ok'), tryFile = join(this.cfg.dir, 'build-try');
     const doneAt = existsSync(okFile) ? statSync(okFile).mtimeMs : 0, triedAt = existsSync(tryFile) ? statSync(tryFile).mtimeMs : 0;
     if (doneAt >= due || now - triedAt < 6 * H) return;
@@ -320,20 +381,67 @@ export class AppData {
       this.build = null;
       appendFileSync(log, `${new Date().toISOString()} fin, code ${code}\n`);
       if (code === 0) writeFileSync(okFile, new Date().toISOString());
+      this.statusCache = null;
       console.log(`[data] paquets d'obstacles : ${code === 0 ? 'publiés' : `échec (code ${code}), voir ${log}`}`);
     });
   }
 
-  /** état pour le back-office et la surveillance */
-  status() {
-    const idx = (s: string) => { try { const j = JSON.parse(gunzipSync(readFileSync(join(this.cfg.packsDir, s, 'index.json.gz'))).toString()) as { date?: string; cells?: object }; return { date: j.date ?? '', squares: Object.keys(j.cells ?? {}).length }; } catch { return null; } };
-    let air = ''; try { air = readFileSync(join(this.airDir, 'updated.txt'), 'utf8'); } catch { /* jamais */ }
-    return {
-      obstacles: this.cfg.packsDir ? idx('obstacles') : null, sites: this.cfg.packsDir ? idx('sites') : null, building: !!this.build,
-      airspace: this.cfg.airspace ? air : null,
-      notam: { breaker: this.notamBreaker.fails, why: this.notamBreaker.why || undefined },
-      zsm: this.cfg.zsmSource ? { age: Math.round(age(join(this.zsmDir, 'zsm.txt.gz')) / 1000) } : null,
+  /** l'état de chaque donnée, public (/data/status, page /etat/) : rien d'autre que des dates, des nombres et la raison d'une panne ; gardé une minute */
+  status(now = Date.now()) {
+    if (this.statusCache && now - this.statusCache.at < 60e3) return this.statusCache.v;
+    const iso = (t: number) => (t > 0 && Number.isFinite(t) ? new Date(t).toISOString() : null);
+    const mtime = (f: string) => { try { return statSync(f).mtimeMs; } catch { return 0; } };
+    const idx = (set: string) => {
+      try {
+        const j = JSON.parse(gunzipSync(readFileSync(join(this.cfg.packsDir, set, 'index.json.gz'))).toString()) as { date?: string; cells?: object; world?: boolean };
+        return { date: j.date ?? null, squares: Object.keys(j.cells ?? {}).length, world: j.world !== false, published: iso(mtime(join(this.cfg.packsDir, set, 'index.json.gz'))) };
+      } catch { return null; }
     };
+    let packs = null;
+    if (this.cfg.packsDir) {
+      const log = (() => { try { return readFileSync(join(this.cfg.dir, 'build.log'), 'utf8'); } catch { return ''; } })();
+      const end = /fin, code (\S+)\s*$/.exec(log.trimEnd());
+      packs = {
+        obstacles: idx('obstacles'), switzerland: idx('obstacles/ch'), sites: idx('sites'),
+        build: this.cfg.buildScript ? {
+          running: !!this.build, lastTry: iso(mtime(join(this.cfg.dir, 'build-try'))), lastOk: iso(mtime(join(this.cfg.dir, 'build-ok'))),
+          lastCode: end ? (end[1] === 'null' ? null : Number(end[1])) : null, next: iso(buildSlots(now).next),
+        } : null,
+      };
+    }
+    let airspace = null;
+    if (this.cfg.airspace) {
+      const st = this.airState();
+      const have = (c: string) => existsSync(join(this.airDir, `${c.toLowerCase()}_asp_v2.txt`));
+      const checked = OPENAIP_COUNTRIES.map(c => st.checks[c]?.at ?? 0).filter(t => t > 0);
+      const versions = OPENAIP_COUNTRIES.map(c => st.checks[c]?.version ?? mtime(join(this.airDir, `${c.toLowerCase()}_asp_v2.txt`))).filter(t => t > 0);
+      // les prochains de la rotation, et quand : un mois après leur lecture, le lendemain d'un échec
+      const dueAt = (c: string) => { const k = st.checks[c]; return k ? k.at + (k.ok ? AIRSPACE_EVERY : AIR_RETRY) : 0; };
+      const queue = OPENAIP_COUNTRIES.filter(have).sort((a, b) => dueAt(a) - dueAt(b));
+      airspace = {
+        countries: OPENAIP_COUNTRIES.length, present: OPENAIP_COUNTRIES.filter(have).length, perDay: AIR_PER_DAY, everyDays: AIRSPACE_EVERY / DAY,
+        oldestCheck: iso(checked.length ? Math.min(...checked) : 0), newestCheck: iso(checked.length ? Math.max(...checked) : 0),
+        newestVersion: iso(versions.length ? Math.max(...versions) : 0),
+        failing: OPENAIP_COUNTRIES.filter(c => st.checks[c] && !st.checks[c].ok),
+        missing: OPENAIP_COUNTRIES.filter(c => !have(c)),
+        next: queue.slice(0, AIR_PER_DAY).map(c => ({ country: c, checked: iso(st.checks[c]?.at ?? 0), due: iso(dueAt(c)) })),
+        lastRun: st.last ? { ...st.last, at: iso(st.last.at) } : null,
+      };
+    }
+    let zsm = null;
+    if (this.cfg.zsmSource) {
+      let m: Rec = {}; try { m = JSON.parse(readFileSync(join(this.zsmDir, 'zsm.json'), 'utf8')) as Rec; } catch { /* jamais lu */ }
+      zsm = { fetchedAt: str(m.fetchedAt) || null, zones: typeof m.zones === 'number' ? m.zones : null, failing: this.zsmBreaker.why || null, failedAt: iso(this.zsmBreaker.at) };
+    }
+    const v = {
+      now: iso(now), packs, airspace, zsm,
+      notam: this.cfg.notamKeys.length ? {
+        ok: this.notamBreaker.fails < NOTAM_BREAKER, lastOk: iso(this.notamOkAt), failing: this.notamBreaker.why || null, failedAt: iso(this.notamBreaker.at),
+        areasCached: (() => { try { return readdirSync(this.notamDir).filter(f => age(join(this.notamDir, f), now) < NOTAM_FRESH).length; } catch { return 0; } })(),
+      } : null,
+    };
+    this.statusCache = { at: now, v };
+    return v;
   }
 
   /** true : la requête était pour /data/ et a reçu sa réponse */
@@ -349,6 +457,7 @@ export class AppData {
         if (!this.packRate.hit(ip)) throw new Reply(429, { error: 'too many requests' }, { 'Retry-After': '60' });
         return this.file(req, res, join(this.cfg.packsDir, m[1], m[2] + '.gz'), 'application/json', m[2].endsWith('index.json') ? 'no-cache' : 'public, max-age=604800', cors);
       }
+      if (path === '/data/status') throw new Reply(200, this.status());
       m = /^\/data\/airspace\/([a-z]{2}_asp_v2\.txt)$/.exec(path);
       if (m && this.cfg.airspace) return this.airspace(req, res, m[1], cors);
       if (path === '/data/notam' && this.cfg.notamKeys.length) { await this.notam(req, res, q, ip, cors); return true; }
@@ -454,6 +563,7 @@ export class AppData {
         try {
           const items = await this.fetchSofia(lat, lon);
           this.notamBreaker.ok();
+          this.notamOkAt = Date.now();
           writeWhole(file, JSON.stringify({ items, fetchedAt: new Date().toISOString().replace(/\.\d+Z$/, '+00:00'), truncated: false, source: 'SIA' }));
           this.notamFailed.delete(key);
         } catch (e) {

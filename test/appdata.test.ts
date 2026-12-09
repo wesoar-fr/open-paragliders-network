@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { loadConfig } from '../src/config.ts';
-import { icaoTime, servedFor, sofiaCoord, sofiaItems, zsmClean } from '../src/appdata.ts';
+import { AIRSPACE_EVERY, airspaceDue, buildSlots, icaoTime, servedFor, sofiaCoord, sofiaItems, zsmClean, type AirState } from '../src/appdata.ts';
 import { start, type Running } from '../src/server.ts';
 
 const NOTAM_KEY = 'cle-notam-de-test';
@@ -79,4 +79,52 @@ test('ZSM : zones inactives retirées, page d\'erreur et fichier coupé refusés
   assert.doesNotMatch(text, /Nid 2/);
   assert.throws(() => zsmClean('<!DOCTYPE html><html></html>'));
   assert.throws(() => zsmClean('* ZSM\nAC R\nAN coupé\n'));
+});
+
+test('paquets : construits le premier lundi du mois à 01:17 UTC', () => {
+  const at = (s: string) => Date.parse(s);
+  const iso = (o: { due: number; next: number }) => [new Date(o.due).toISOString(), new Date(o.next).toISOString()];
+  // décembre 2026 : premier lundi le 7 ; janvier 2027 : le 4 ; novembre 2026 : le 2
+  assert.deepEqual(iso(buildSlots(at('2026-12-09T18:00:00Z'))), ['2026-12-07T01:17:00.000Z', '2027-01-04T01:17:00.000Z']);
+  assert.deepEqual(iso(buildSlots(at('2026-12-07T01:16:00Z'))), ['2026-11-02T01:17:00.000Z', '2026-12-07T01:17:00.000Z']);
+  assert.deepEqual(iso(buildSlots(at('2026-12-07T01:17:00Z'))), ['2026-12-07T01:17:00.000Z', '2027-01-04T01:17:00.000Z']);
+  // un mois qui commence un lundi
+  assert.deepEqual(iso(buildSlots(at('2027-03-01T05:00:00Z'))), ['2027-03-01T01:17:00.000Z', '2027-04-05T01:17:00.000Z']);
+});
+
+test('espaces aériens : chaque pays relu une fois par mois, quelques-uns par jour, ceux sans copie tout de suite', () => {
+  const now = Date.parse('2026-12-09T12:00:00Z'), D = 24 * 3600e3;
+  const C = ['AA', 'BB', 'CC', 'DD', 'EE'];
+  const st: AirState = { checks: {}, day: '', n: 0 };
+  // aucune copie : tous
+  assert.deepEqual(airspaceDue(C, () => false, st, now, 2), C);
+  // des copies jamais relues par la rotation : 2 par jour
+  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), ['AA', 'BB']);
+  // relus récemment : rien ; le plus ancien passe d'abord
+  for (const [i, c] of C.entries()) st.checks[c] = { at: now - (10 + i) * D, ok: true };
+  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), []);
+  st.checks.CC = { at: now - AIRSPACE_EVERY - D, ok: true }; st.checks.EE = { at: now - AIRSPACE_EVERY - 2 * D, ok: true };
+  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), ['EE', 'CC']);
+  // la part du jour déjà prise
+  st.day = '2026-12-09'; st.n = 1;
+  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), ['EE']);
+  st.n = 2;
+  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), []);
+  // le lendemain la part repart ; un échec est réessayé le lendemain, pas dans un mois
+  st.checks.BB = { at: now - 21 * 3600e3, ok: false };
+  assert.deepEqual(airspaceDue(C, () => true, st, now + D, 3), ['EE', 'CC', 'BB']);
+  // une copie perdue : redemandée sans attendre son tour (6 h après un échec)
+  assert.deepEqual(airspaceDue(C, c => c !== 'AA', st, now, 0), ['AA']);
+});
+
+test('/data/status : dates et nombres des paquets, public', async () => {
+  const r = await fetch(base + '/data/status');
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.deepEqual(j.packs.obstacles.date, '2026-12-08');
+  assert.equal(j.packs.obstacles.squares, 1);
+  assert.equal(j.packs.obstacles.world, false);
+  assert.equal(j.packs.sites, null);
+  assert.equal(j.notam.ok, true);
+  assert.equal(j.airspace, null);
 });

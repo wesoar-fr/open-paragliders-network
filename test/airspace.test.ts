@@ -131,7 +131,7 @@ test('pays d’une vue : ceux qui la touchent, aucun pour une vue trop large', (
   assert.deepEqual(countriesFor([7, 45, 6, 46]), []);
 });
 
-test('espaces aériens : lus une fois, gardés, redemandés au plus une fois par jour', async () => {
+test('espaces aériens : lus une fois, gardés, redemandés au plus une fois par mois', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'opn-asp-'));
   try {
     let t = Date.UTC(2026, 11, 9, 12);
@@ -153,11 +153,11 @@ test('espaces aériens : lus une fois, gardés, redemandés au plus une fois par
     assert.equal(JSON.parse((await a.geojson([2, 46, 3, 47]))!.json).features.length, 0);
     // trop large
     assert.equal(await a.geojson([0, 40, 10, 50]), null);
-    // dans la journée : rien de redemandé ; le lendemain, avec If-Modified-Since
+    // dans le mois : rien de redemandé ; un mois après, avec If-Modified-Since
     calls.length = 0;
-    t += 3600e3; await a.geojson([6, 45, 7, 46]);
+    t += 29 * 24 * 3600e3; await a.geojson([6, 45, 7, 46]);
     assert.equal(calls.join(), '');
-    t += 24 * 3600e3; await a.geojson([6, 45, 7, 46]);
+    t += 2 * 24 * 3600e3; await a.geojson([6, 45, 7, 46]);
     await new Promise(ok => setTimeout(ok, 20));
     assert.ok(calls.includes('fr_asp_v2.txt ims'), calls.join());
     // un autre serveur (redémarrage) lit le fichier gardé sans rien demander

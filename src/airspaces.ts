@@ -1,7 +1,7 @@
 // Les espaces aériens des cartes du serveur (carte publique, lien de suivi) : les fichiers par pays d'openAIP (OpenAIR
 // v2), que le serveur va chercher lui-même (storage.openaip.net n'envoie pas d'en-tête CORS). Un pays est lu la
 // première fois qu'une carte regarde chez lui, gardé en mémoire et dans DATA_DIR/airspaces/, et redemandé au plus une
-// fois par jour (If-Modified-Since). Les pages reçoivent en GeoJSON les zones d'une vue : GET /api/v1/airspaces?bbox=.
+// fois par mois (If-Modified-Since ; WeSoar, 09/12/2026 : « une fois par mois c'est largement suffisant »). Les pages reçoivent en GeoJSON les zones d'une vue : GET /api/v1/airspaces?bbox=.
 // Données openAIP sous CC BY-NC 4.0 (© openAIP / Garrecht Avionik GmbH) : montrées gratuitement, jamais vendues.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
@@ -14,7 +14,7 @@ type Box = [number, number, number, number];
 /** la vue la plus large servie (degrés de côté) : les pages ne demandent qu'à partir du zoom 8 */
 export const MAX_SPAN = 8;
 /** un pays est redemandé à openAIP au plus une fois par REFRESH_MS ; après une panne, au plus une fois par RETRY_MS */
-const REFRESH_MS = 24 * 3600e3, RETRY_MS = 10 * 60e3;
+const REFRESH_MS = 30 * 24 * 3600e3, RETRY_MS = 10 * 60e3;
 /** pays gardés lus en mémoire (les fichiers restent sur le disque) ; réponses gardées prêtes, et combien de temps */
 const KEEP_COUNTRIES = 30, KEEP_ANSWERS = 64, ANSWER_MS = 10 * 60e3;
 /** un fichier plus gros est refusé (celui de la France fait 1,5 Mo) */
@@ -161,7 +161,7 @@ export class Airspaces {
     return a;
   }
 
-  /** un pays prêt : de la mémoire, sinon du disque, sinon d'openAIP ; redemandé en arrière-plan une fois par jour */
+  /** un pays prêt : de la mémoire, sinon du disque, sinon d'openAIP ; redemandé en arrière-plan une fois par mois */
   private async country(iso: string): Promise<void> {
     const t = this.now();
     let c = this.countries.get(iso);
@@ -200,7 +200,7 @@ export class Airspaces {
         signal: AbortSignal.timeout(30000),
       });
       if (r.status === 304) { c.checked = this.now(); this.saveMeta(iso, c); return; }
-      // un pays qu'openAIP ne publie pas : rien, redemandé dans un jour
+      // un pays qu'openAIP ne publie pas : rien, redemandé dans un mois
       if (r.status === 404) { c.zones = []; c.checked = this.now(); c.stamp = ++this.stamp; this.saveMeta(iso, c); return; }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       if (Number(r.headers.get('content-length') ?? 0) > MAX_FILE) throw new Error('fichier trop gros');
