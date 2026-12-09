@@ -32,6 +32,58 @@ export interface SubState {
   admin: boolean;
   /** les pilotes dits au sol déjà annoncés à cet abonné (pid → gnd envoyé) */
   gnd?: Map<number, number>;
+  /** heure du dernier point envoyé de chaque pilote (pid → s) : les pilotes loin du centre moins souvent (THIN) */
+  sent?: Map<number, number>;
+  /** distance (km) de son NEAR_N-ième pilote le plus proche, revue toutes les NEAR_EVERY s : au-delà, moins souvent */
+  near?: { at: number; km: number };
+}
+
+/** un point toutes les `s` secondes au plus pour un pilote à plus de `km` du centre de la zone de l'abonné : à 1000
+ *  pilotes dans les Alpes, une appli autour d'Annecy en recevait 140 chaque seconde (le pilote, 09/12/2026 : « plus de
+ *  1000 pilotes en live en même temps dans les Alpes », d'accord pour envoyer moins souvent les pilotes éloignés). Les
+ *  proches (risque de collision) tous, comme avant. Pas pour le back-office ni une zone qui est le monde entier */
+export const THIN: readonly { km: number; s: number }[] = [{ km: 25, s: 15 }, { km: 10, s: 5 }];
+/** au-delà de ses NEAR_N pilotes les plus proches, un point toutes les NEAR_GAP s au plus, même à moins de 10 km :
+ *  l'appli n'en montre que 50 (le pilote, 09/12/2026 : « Bride l'appli à 50 pilotes affichés au maximum + 15 amis ») ;
+ *  les autres restent connus, à jour toutes les 5 s, pour entrer parmi les 50 quand ils s'approchent */
+export const NEAR_N = 50, NEAR_GAP = 5, NEAR_EVERY = 10;
+/** la trace qui arrive avec un pilote nouveau, un point toutes les TRAIL_GAP s au plus même proche : c'est du passé.
+ *  Après un redémarrage du serveur, 1000 applis qui se réabonnent à la fois recevaient 760 Mo (essai du 09/12/2026) */
+export const TRAIL_GAP = 3;
+
+/** distance (km) au centre de la zone de l'abonné ; 0 sans zone */
+function kmFromCentre(b: BBox | null, lat: number, lon: number): number {
+  if (!b) return 0;
+  const cLat = (b[1] + b[3]) / 2;
+  let cLon = b[0] <= b[2] ? (b[0] + b[2]) / 2 : (b[0] + b[2] + 360) / 2;
+  if (cLon > 180) cLon -= 360;
+  let dLon = Math.abs(lon - cLon);
+  if (dLon > 180) dLon = 360 - dLon;
+  return Math.hypot(lat - cLat, dLon * Math.cos((cLat * Math.PI) / 180)) * 111.32;
+}
+
+/** l'écart voulu entre deux points envoyés d'un pilote là (s ; 0 : tous) */
+export function thinGap(sub: SubState, lat: number, lon: number): number {
+  if (!sub.bbox || sub.admin) return 0;
+  const km = kmFromCentre(sub.bbox, lat, lon);
+  for (const t of THIN) if (km > t.km) return t.s;
+  return sub.near && km > sub.near.km ? NEAR_GAP : 0;
+}
+
+/** les points (triés par heure) qu'il reçoit de ce pilote : un toutes les `gap` s au plus après le dernier envoyé
+ *  (gap 0 : tous) */
+function thinned(sub: SubState, pid: number, pts: WireFix[], gap: number): WireFix[] {
+  const sent = (sub.sent ??= new Map());
+  if (!pts.length) return pts;
+  let at = sent.get(pid) ?? -Infinity;
+  let out = pts;
+  if (gap > 0) {
+    out = [];
+    for (const f of pts) if (f[0] >= at + gap) { out.push(f); at = f[0]; }
+  }
+  const last = out[out.length - 1];
+  if (last && !(last[0] <= (sent.get(pid) ?? -Infinity))) sent.set(pid, last[0]);
+  return out;
 }
 
 export interface PilotUpdate {
@@ -236,7 +288,22 @@ export class Live {
     const since = sub.cursor;
     const visible = (p: LivePilot) => sub.admin || !p.blocked;
     const fresh = (f: Fix | undefined) => !!f && nowS - f.ts <= sub.maxAgeS;
-    const trailOf = (p: LivePilot) => { out.set(p.pid, { id: String(p.pid), pts: this.trail(p, nowS, sub.trailS).map(wire), trail: true }); sub.known.set(p.pid, -1); };
+    const trailOf = (p: LivePilot) => {
+      const t = this.trail(p, nowS, sub.trailS), last = t[t.length - 1];
+      sub.sent?.delete(p.pid);
+      out.set(p.pid, { id: String(p.pid), pts: thinned(sub, p.pid, t.map(wire), Math.max(sub.bbox && !sub.admin ? TRAIL_GAP : 0, last ? thinGap(sub, last.lat, last.lon) : 0)), trail: true });
+      sub.known.set(p.pid, -1);
+    };
+
+    // 0. ses NEAR_N pilotes les plus proches (THIN)
+    if (sub.bbox && !sub.admin && (!sub.near || nowS - sub.near.at >= NEAR_EVERY)) {
+      const d: number[] = [];
+      for (const p of this.pilots.values()) {
+        const last = p.track[p.track.length - 1];
+        if (last && visible(p) && fresh(last) && inBox(sub.bbox, last.lat, last.lon)) d.push(kmFromCentre(sub.bbox, last.lat, last.lon));
+      }
+      sub.near = { at: nowS, km: d.length > NEAR_N ? d.sort((a, b) => a - b)[NEAR_N - 1] : Infinity };
+    }
 
     // 1. ce qui est arrivé depuis le curseur, pilote par pilote
     for (const [pid, { wired }] of this.after(since)) {
@@ -247,9 +314,12 @@ export class Live {
       const inside = inBox(sub.bbox, last.lat, last.lon);
       if (!sub.known.has(pid) && opts.infer && this.hadAt(p, since, sub, nowS)) sub.known.set(pid, -1);
       if (sub.known.has(pid)) {
-        out.set(pid, { id: String(pid), pts: wired });
+        // loin : rien cette fois si son dernier point envoyé est trop récent (THIN)
+        // le point qui le fait sortir de la zone part toujours : l'abonné voit où il est allé
+        const pts = thinned(sub, pid, wired, inside ? thinGap(sub, last.lat, last.lon) : 0);
+        if (pts.length) out.set(pid, { id: String(pid), pts });
         // sorti de la zone : plus suivi (sa trace reviendra s'il y rentre)
-        if (!inside) sub.known.delete(pid);
+        if (!inside) { sub.known.delete(pid); sub.sent?.delete(pid); }
       } else if (inside && fresh(last)) trailOf(p);
     }
 
@@ -313,6 +383,7 @@ export class Live {
     }
     // des pilotes suivis disparus depuis longtemps
     if (sub.known.size > 2 * this.pilots.size + 100) for (const pid of sub.known.keys()) if (!this.pilots.has(pid)) sub.known.delete(pid);
+    if (sub.sent && sub.sent.size > sub.known.size + 100) for (const pid of sub.sent.keys()) if (!sub.known.has(pid)) sub.sent.delete(pid);
 
     sub.cursor = this.seq;
     return { seq: this.seq, now: nowS, pilots: [...out.values()] };

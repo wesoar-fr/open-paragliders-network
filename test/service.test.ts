@@ -79,7 +79,8 @@ test('renvoi après une réponse perdue : rien en double', () => {
 test('direct : image, suite, trace d’un pilote nouveau, reprise après coupure', () => {
   const { svc, tick, at } = make();
   const A = svc.ingest({ device: 'pilote-aaaa', secret: SECRET, pilot: { first: 'A' }, points: flight(T0 - 900, 300) });
-  const sub = newSub(svc, parseArea('5,45,7,47') as never, 600, null, false);
+  // le monde entier : tous les points de tous (THIN ne joue pas, voir « loin du centre »)
+  const sub = newSub(svc, null, 600, null, false);
   const snap = svc.live.collect(sub, at(), { snapshot: true });
   assert.equal(snap.pilots.length, 1);
   assert.equal(snap.pilots[0].trail, true);
@@ -101,7 +102,7 @@ test('direct : image, suite, trace d’un pilote nouveau, reprise après coupure
   const cursor = d.seq;
   for (let i = 0; i < 10; i++) { tick(3); svc.ingest({ device: 'pilote-aaaa', secret: SECRET, points: [[at(), 45.9, 6.31 + i * 0.001, 1600]] }); }
   const C = svc.ingest({ device: 'pilote-cccc', secret: SECRET, points: flight(at() - 30, 11, 45.5, 6) });
-  const r = newSub(svc, parseArea('5,45,7,47') as never, 600, null, false);
+  const r = newSub(svc, null, 600, null, false);
   r.cursor = cursor;
   const back = svc.live.collect(r, at(), { snapshot: true, infer: true });
   assert.equal(back.reset, undefined);
@@ -128,7 +129,8 @@ test('point en retard (pilote revenu dans le réseau) : envoyé aux abonnés, tr
 test('zone : un pilote qui en sort n’est plus suivi, il revient avec sa trace', () => {
   const { svc, tick, at } = make();
   svc.ingest({ device: 'pilote-zone', secret: SECRET, points: [[at(), 45.9, 6.1]] });
-  const sub = newSub(svc, [6, 45, 7, 46], 600, null, false);
+  // une zone de 16 km de côté autour de lui : tous ses points tant qu'il est près du centre (THIN)
+  const sub = newSub(svc, [6, 45.85, 6.2, 45.95], 600, null, false);
   assert.equal(svc.live.collect(sub, at(), { snapshot: true }).pilots.length, 1);
   tick(3); svc.ingest({ device: 'pilote-zone', secret: SECRET, points: [[at(), 45.9, 5.9]] });
   assert.equal(svc.live.collect(sub, at()).pilots[0].pts?.length, 1, 'le point de sortie est envoyé');
@@ -138,6 +140,49 @@ test('zone : un pilote qui en sort n’est plus suivi, il revient avec sa trace'
   const back = svc.live.collect(sub, at()).pilots[0];
   assert.equal(back.trail, true);
   assert.equal(back.pts?.length, 4);
+});
+
+test('loin du centre de la zone : un point toutes les 5 s au-delà de 10 km, 15 s au-delà de 25 km, les proches tous', () => {
+  const { svc, tick, at } = make();
+  // un abonné à Annecy (45.9, 6.13), 40 km autour : un pilote à côté, un à 15 km, un à 35 km
+  const near = svc.ingest({ device: 'pilote-near', secret: SECRET, points: flight(at() - 60, 21, 45.9, 6.13) });
+  const mid = svc.ingest({ device: 'pilote-midd', secret: SECRET, points: flight(at() - 60, 21, 46.03, 6.2) });
+  const far = svc.ingest({ device: 'pilote-farr', secret: SECRET, points: flight(at() - 60, 21, 45.9, 6.58) });
+  const sub = newSub(svc, parseArea(undefined, [45.9, 6.13], 40) as never, 600, null, false);
+  const snap = svc.live.collect(sub, at(), { snapshot: true });
+  const n = (u: typeof snap, id: string) => u.pilots.find(x => x.id === id)?.pts?.length ?? 0;
+  // 60 s de trace, un point toutes les 3 s
+  assert.equal(n(snap, near.pilot), 21);
+  assert.equal(n(snap, mid.pilot), 11, 'à 15 km : toutes les 6 s (un point sur deux, 5 s au moins)');
+  assert.equal(n(snap, far.pilot), 5, 'à 35 km : toutes les 15 s');
+  const every = { near: 0, mid: 0, far: 0 };
+  for (let i = 0; i < 20; i++) {
+    tick(1);
+    for (const [k, d, lon] of [['near', 'pilote-near', 6.14], ['mid', 'pilote-midd', 6.21], ['far', 'pilote-farr', 6.59]] as const) svc.ingest({ device: d, secret: SECRET, points: [[at(), k === 'mid' ? 46.03 : 45.9, lon, 1500]] });
+    const u = svc.live.collect(sub, at());
+    every.near += n(u, near.pilot); every.mid += n(u, mid.pilot); every.far += n(u, far.pilot);
+  }
+  assert.deepEqual(every, { near: 20, mid: 4, far: 1 }, 'en 20 s : chaque seconde, toutes les 5 s, toutes les 15 s');
+  // le back-office voit tout
+  const admin = newSub(svc, parseArea(undefined, [45.9, 6.13], 40) as never, 600, null, true);
+  assert.equal(n(svc.live.collect(admin, at(), { snapshot: true }), far.pilot), 41);
+});
+
+test('au-delà de ses 50 pilotes les plus proches : un point toutes les 5 s, même tout près', () => {
+  const { svc, tick, at } = make();
+  // 60 pilotes alignés vers l'est, de 0 à 5,9 km du centre
+  const ids = Array.from({ length: 60 }, (_, i) => svc.ingest({ device: `pilote-n${String(i).padStart(3, '0')}`, secret: SECRET, points: [[at(), 45.9, 6.13 + i * 0.0013]] }).pilot);
+  const sub = newSub(svc, parseArea(undefined, [45.9, 6.13], 40) as never, 600, null, false);
+  svc.live.collect(sub, at(), { snapshot: true });
+  const got = new Map<string, number>();
+  for (let s = 0; s < 10; s++) {
+    tick(1);
+    ids.forEach((id, i) => svc.ingest({ device: `pilote-n${String(i).padStart(3, '0')}`, secret: SECRET, points: [[at(), 45.9, 6.13 + i * 0.0013]] }));
+    for (const u of svc.live.collect(sub, at()).pilots) got.set(u.id, (got.get(u.id) ?? 0) + (u.pts?.length ?? 0));
+  }
+  assert.equal(got.get(ids[0]), 10, 'le plus proche : chaque seconde');
+  assert.equal(got.get(ids[49]), 10, 'le 50e aussi');
+  assert.equal(got.get(ids[59]), 2, 'le 60e : toutes les 5 s');
 });
 
 test('SOS : un abonné arrivé longtemps après l’alerte la reçoit quand même, dans sa zone seulement', () => {

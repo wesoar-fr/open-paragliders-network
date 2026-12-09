@@ -292,6 +292,10 @@ Text frames, one JSON object each, with `op`. Any request may carry an `id`, ech
   server keeps your cursor and the pilots you have, and only sends the trails of pilots newly in the area. Re-send it
   when you moved a quarter of the radius, not at every fix.
 - **Slow link**: the server never queues more than ~256 KB for you; it waits and then sends everything at once.
+- **Far pilots, fewer fixes**: pilots more than 10 km from the centre of your area come at most one fix every 5 s,
+  more than 25 km one every 15 s (their trail too). Beyond your 50 nearest pilots, one fix every 5 s at most, however
+  close. The others come with every fix, and the fix that takes a pilot out of your area always comes. The trail
+  that comes with a pilot new to you has one fix every 3 s at most. With a thousand pilots in the Alps this keeps an update small enough for a phone.
 - Screen off / battery saving: close the socket and poll `GET /api/v1/live?since=` every 30 s, upload by HTTP. Same
   cursor, nothing lost.
 
