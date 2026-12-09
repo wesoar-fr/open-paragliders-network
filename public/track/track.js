@@ -74,8 +74,9 @@ function draw() {
   const kind = pilotKind(pts, !!flights.length && flights[flights.length - 1].i1 === pts.length - 1);
   $('state').textContent = `${age < FRESH_S ? T.now : T.ago.replace('{t}', span(age))} · ${T[kind]}`;
   $('alt').textContent = fig(last[3], 0, 'm');
-  // sa hauteur au-dessus du relief de la carte (ground.js) ; rien tant qu'elle n'est pas connue
-  const agl = heightAboveGround(last[3], last[1], last[2], () => { if (pts[pts.length - 1] === last) draw(); });
+  // sa hauteur au-dessus du relief de la carte (ground.js) ; rien tant qu'elle n'est pas connue, ni au sol (à pied, en
+  // voiture) : l'altitude GPS y lit 10 à 25 m au-dessus du relief, un chiffre faux pour un pilote posé (live.js)
+  const agl = kind !== 'air' ? null : heightAboveGround(last[3], last[1], last[2], () => { if (pts[pts.length - 1] === last) draw(); });
   $('aglBox').hidden = agl === null;
   $('agl').textContent = agl === null ? '' : fig(agl, 0, 'm');
   $('spd').textContent = fig(last[4] === null ? null : last[4] * 3.6, 0, 'km/h');

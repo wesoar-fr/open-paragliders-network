@@ -441,22 +441,28 @@ function renderDetail() {
   const btn = (label, fn, cls = '') => { const b = el('button', { type: 'button', textContent: label, className: cls }); b.addEventListener('click', fn); return b; };
   const back = btn(`‹ ${T.back}`, unselect, 'back');
   back.title = T.backTip;
+  let onGround = false;
   const st = p.p?.status, kids = [btn('✕', unselect, 'icon close'), back, el('h2', { textContent: nameOf(p) }), el('div', { className: 'muted', textContent: wingOf(p) })];
   // l'heure du dernier point reçu, à la seconde, et son âge, sous l'état ; « Dernière position il y a… » prend l'heure
   const age = nowS() - last[0], seen = el('div', { className: 'muted', textContent: T.seen.replace('{h}', hms(last[0])).replace('{t}', span(age)) });
+  // posé OK / pas OK : au sol
+  if (st) onGround = true;
   if (st) kids.push(el('div', { className: `state ${st.state}`, textContent: T[st.state].replace('{h}', hhmm(st.t)) }), seen);
   else {
     // posé : vu sur sa trace, ou dit par son logiciel (au sol, à pied ou en voiture)
     const kind = kindOf(p), up = s.t1 && (last[0] - s.t1 > FLYING_S || kind !== 'air');
     const lost = (p.flight || s.t1) && !up && age > FLYING_S;
+    onGround = (!p.flight && !s.t1) || !!up;
     const txt = !p.flight && !s.t1 ? T.ground : up ? T.landed.replace('{t}', span(nowS() - s.t1)) : !lost ? T.flying : `${T.lost.replace('{t}', span(age))} (${hms(last[0])})`;
     kids.push(el('div', { className: 'state', textContent: kind === 'car' ? `${txt} · ${T.car}` : txt }));
     if (!lost) kids.push(seen);
   }
   const fig = (v, k) => el('div', {}, el('b', { textContent: v }), el('span', { textContent: k }));
   const fp = flightPts(s), dur = fp.length > 1 ? fp[fp.length - 1][0] - fp[0][0] : 0;
-  // sa hauteur au-dessus du relief de la carte (ground.js) ; rien tant qu'elle n'est pas connue
-  const agl = heightAboveGround(last[3], last[1], last[2], () => { if (state.sel === s) renderDetail(); });
+  // sa hauteur au-dessus du relief de la carte (ground.js) ; rien tant qu'elle n'est pas connue, ni au sol : l'altitude
+  // GPS y lit 10 à 25 m au-dessus du relief (posé, la trace d'Antoine à Tenerife : 14 m au déco, 22 m au but), un
+  // chiffre faux pour un pilote posé (le pilote, 09/12 : « assure-toi que le problème n'existe pas sur la carte en ligne »)
+  const agl = onGround ? null : heightAboveGround(last[3], last[1], last[2], () => { if (state.sel === s) renderDetail(); });
   kids.push(el('div', { className: 'figs' },
     fig(last[3] != null ? `${last[3]} m` : '—', T.alt),
     agl !== null && fig(`${agl} m`, T.agl),
