@@ -82,7 +82,7 @@ class ObstacleLayer {
         const p = this.read(k).finally(() => this.loading.delete(k.key));
         this.loading.set(k.key, p);
         await p;
-        this.draw(this.keys);
+        this.drawSoon();
       }
     };
     await Promise.all([next(), next(), next(), next()]);
@@ -91,9 +91,9 @@ class ObstacleLayer {
 
   async read(k) {
     try {
-      const r = await fetch(k.url);
+      const r = await mapBusy(fetch(k.url));
       if (!r.ok) return;
-      const pack = await r.json();
+      const pack = await mapBusy(r.json());
       this.packs.delete(k.key);
       this.packs.set(k.key, { h: k.h, features: ObstacleLayer.decode(pack) });
     } catch { /* réseau coupé : redemandé au prochain déplacement */ }
@@ -109,6 +109,13 @@ class ObstacleLayer {
   }
 
   /** les obstacles des carrés vus, chacun une fois (une ligne qui traverse des carrés est dans chacun d'eux) */
+  /** les paquets arrivés ensemble redessinés en une fois : chaque setData refait tout le découpage dans le worker de
+   *  MapLibre, un par paquet le bloquait plusieurs secondes (tuiles du fond en attente) */
+  drawSoon() {
+    if (this.drawTimer) return;
+    this.drawTimer = setTimeout(() => { this.drawTimer = 0; this.draw(this.keys); }, 400);
+  }
+
   draw(keys) {
     const have = keys.filter(k => this.packs.has(k.key));
     const sig = have.map(k => k.key + k.h).join(',');
@@ -170,7 +177,7 @@ class ObstacleLayer {
   addLayers(before) {
     const m = this.map;
     m.addSource('obstacles', {
-      type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.2,
+      type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.2, maxzoom: 14,
       attribution: 'Obstacles © OpenStreetMap · OFAC',
     });
     const z = (...stops) => ['interpolate', ['linear'], ['zoom'], ...stops];

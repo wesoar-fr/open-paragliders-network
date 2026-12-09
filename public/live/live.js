@@ -172,7 +172,8 @@ map.addControl(view3d, 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 addPilotImages(map);
 addMapImages(map);
-const mapReady = new Promise(ok => map.on('load', ok));
+// dès que le style est lu, sans attendre ses tuiles ('load') : les couches de la page se lisent en même temps
+const mapReady = new Promise(ok => map.once('style.load', ok));
 const EMPTY = { type: 'FeatureCollection', features: [] };
 
 mapReady.then(() => {

@@ -92,7 +92,8 @@ map.addControl(view3d, 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 addPilotImages(map);
 addMapImages(map);
-const mapReady = new Promise(ok => map.on('load', ok));
+// dès que le style est lu, sans attendre ses tuiles ('load') : les couches de la page se lisent en même temps
+const mapReady = new Promise(ok => map.once('style.load', ok));
 
 /**
  * son icône : au sol (« foot ») quand ses derniers points restent lents (moins de 2,5 m/s) à la même altitude (40 m)

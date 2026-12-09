@@ -80,7 +80,7 @@ class SiteLayer {
         const p = this.read(k).finally(() => this.loading.delete(k.key));
         this.loading.set(k.key, p);
         await p;
-        this.draw(this.keys);
+        this.drawSoon();
       }
     };
     await Promise.all([next(), next(), next(), next()]);
@@ -89,9 +89,9 @@ class SiteLayer {
 
   async read(k) {
     try {
-      const r = await fetch(k.url);
+      const r = await mapBusy(fetch(k.url));
       if (!r.ok) return;
-      const pack = await r.json();
+      const pack = await mapBusy(r.json());
       this.packs.delete(k.key);
       this.packs.set(k.key, { h: k.h, features: SiteLayer.decode(pack) });
     } catch { /* réseau coupé : redemandé au prochain déplacement */ }
@@ -103,6 +103,13 @@ class SiteLayer {
       if (this.packs.size <= SiteLayer.KEEP) break;
       if (!now.has(key)) this.packs.delete(key);
     }
+  }
+
+  /** les paquets arrivés ensemble redessinés en une fois : chaque setData refait tout le découpage dans le worker de
+   *  MapLibre, un par paquet le bloquait plusieurs secondes (tuiles du fond en attente) */
+  drawSoon() {
+    if (this.drawTimer) return;
+    this.drawTimer = setTimeout(() => { this.drawTimer = 0; this.draw(this.keys); }, 400);
   }
 
   draw(keys) {
@@ -130,7 +137,7 @@ class SiteLayer {
 
   addLayers(before) {
     const m = this.map;
-    m.addSource('sites', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, attribution: 'Sites © OpenStreetMap' });
+    m.addSource('sites', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, maxzoom: 14, attribution: 'Sites © OpenStreetMap' });
     const at = before && m.getLayer(before) ? before : undefined;
     // les atterrissages sous les décollages ; les icônes se cèdent la place (une vue inclinée n'en fait pas un mur)
     m.addLayer({

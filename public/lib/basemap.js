@@ -259,6 +259,7 @@ for (const [cls, color] of Object.entries(WS_COLORS)) MAP_ICONS['ws-' + cls] = (
   if (cls === 'calm') { ctx.fillStyle = '#FFFFFF'; ctx.beginPath(); ctx.arc(0, 0, 1.8, 0, Math.PI * 2); ctx.fill(); }
 });
 function addMapImages(map) {
+  addLoading(map);
   resolveImages(map, id => {
     const make = MAP_ICONS[id];
     if (make && !map.hasImage(id)) map.addImage(id, make(), { pixelRatio: MAP_ICON_PR });
@@ -292,7 +293,8 @@ class View3d {
     let saved = null;
     try { saved = localStorage.getItem('opn.view3d'); } catch { /* stockage fermé */ }
     const start = () => this.set(saved !== '0', true);
-    if (map.loaded()) start(); else map.once('load', start);
+    // dès que le style est lu : avec 'load' la carte se chargeait d'abord à plat, puis une 2e fois inclinée
+    map.once('style.load', start);
     return this.box;
   }
   onRemove() { this.box.remove(); }
@@ -307,3 +309,76 @@ class View3d {
     try { localStorage.setItem('opn.view3d', on ? '1' : '0'); } catch { /* stockage fermé */ }
   }
 }
+
+// ── chargement ──────────────────────────────────────────────────────────────────────────────────────────────────────
+// Au premier affichage, « Chargement de la carte… » au milieu jusqu'à ce que la carte soit dessinée ; ensuite un petit
+// « Chargement… » en haut quand des tuiles ou des données (obstacles, sites, balises, espaces aériens) se font attendre
+// plus de BUSY_DELAY_MS, pour qu'une carte lente ne paraisse pas figée.
+const BUSY_DELAY_MS = 350;
+let loadingState = null;
+/** une lecture des couches de la page (fetch…) : le petit « Chargement… » tant qu'elle n'est pas finie */
+function mapBusy(p) {
+  const s = loadingState;
+  if (!s) return p;
+  s.pending++; s.refresh();
+  return Promise.resolve(p).finally(() => { s.pending--; s.refresh(); });
+}
+function addLoading(map) {
+  const fr = /^fr/i.test(navigator.language);
+  if (!document.getElementById('map-loading-css')) {
+    const css = document.createElement('style');
+    css.id = 'map-loading-css';
+    css.textContent = `
+.map-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:5;pointer-events:none;transition:opacity .4s}
+.map-loading.done{opacity:0}
+.map-loading>div,.map-busy{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.94);color:#1d2330;border-radius:999px;box-shadow:0 2px 10px rgba(0,0,0,.18);font:600 14px/1.2 system-ui,sans-serif}
+.map-loading>div{padding:12px 18px}
+.map-busy{position:absolute;top:10px;left:50%;transform:translateX(-50%);padding:6px 12px;font-size:12.5px;z-index:5;pointer-events:none;opacity:0;transition:opacity .25s}
+.map-busy.on{opacity:1}
+.map-spin{width:16px;height:16px;border:2.5px solid #c9d2dc;border-top-color:#0b6bcb;border-radius:50%;animation:map-spin .8s linear infinite;flex:none}
+.map-busy .map-spin{width:12px;height:12px;border-width:2px}
+@keyframes map-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.map-spin{animation-duration:2.4s}}`;
+    document.head.append(css);
+  }
+  const box = map.getContainer();
+  const pill = (cls, text) => {
+    const d = document.createElement('div');
+    d.className = cls;
+    d.setAttribute('role', 'status');
+    const inner = cls === 'map-loading' ? document.createElement('div') : d;
+    const spin = document.createElement('span');
+    spin.className = 'map-spin';
+    inner.append(spin, text);
+    if (inner !== d) d.append(inner);
+    box.append(d);
+    return d;
+  };
+  const big = pill('map-loading', fr ? 'Chargement de la carte…' : 'Loading the map…');
+  const small = pill('map-busy', fr ? 'Chargement…' : 'Loading…');
+  // la carte ne s'arrête pas toujours (3D, pilotes qui bougent) : « occupée » = des tuiles pas encore là, pas l'absence
+  // d'idle ; le grand message part au premier dessin complet ('load'), au plus tard FIRST_MAX_MS après le premier dessin
+  let first = true, timer = 0, last = 0;
+  const busy = () => s.pending > 0 || !map.areTilesLoaded();
+  const s = loadingState = {
+    map,
+    pending: 0,
+    refresh() {
+      if (first) return;
+      if (!busy()) { clearTimeout(timer); timer = 0; small.classList.remove('on'); return; }
+      if (!timer && !small.classList.contains('on')) timer = setTimeout(() => { timer = 0; if (busy()) small.classList.add('on'); }, BUSY_DELAY_MS);
+    },
+  };
+  const ready = () => {
+    if (!first) return;
+    first = false;
+    big.classList.add('done');
+    setTimeout(() => big.remove(), 500);
+    s.refresh();
+  };
+  map.once('load', ready);
+  map.once('render', () => setTimeout(ready, FIRST_MAX_MS));
+  for (const ev of ['dataloading', 'data', 'idle']) map.on(ev, () => s.refresh());
+  map.on('render', () => { const t = performance.now(); if (t - last > 250) { last = t; s.refresh(); } });
+}
+const FIRST_MAX_MS = 6000;

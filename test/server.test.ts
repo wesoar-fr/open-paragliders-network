@@ -206,6 +206,24 @@ test('sécurité des réponses : CSP, pas de CORS au back-office, pas de sortie 
   assert.equal(clientIp(req('1.1.1.1'), false), '10.0.0.1', 'sans proxy de confiance, l’en-tête ne compte pas');
 });
 
+test('fichiers des pages : compressés d’avance, ETag et 304, MapLibre gardé un an', async () => {
+  const js = await fetch(base + '/lib/basemap.js', { headers: { 'Accept-Encoding': 'br, gzip' } });
+  assert.equal(js.status, 200);
+  assert.equal(js.headers.get('content-encoding'), 'br');
+  assert.equal(js.headers.get('cache-control'), 'no-cache');
+  assert.match(await js.text(), /function addLoading/);
+  const etag = String(js.headers.get('etag'));
+  assert.match(etag, /^"[\w-]{22}"$/);
+  const again = await fetch(base + '/lib/basemap.js', { headers: { 'If-None-Match': etag } });
+  assert.equal(again.status, 304);
+  const gz = await fetch(base + '/live/', { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(gz.headers.get('content-encoding'), 'gzip');
+  assert.match(String(gz.headers.get('content-security-policy')), /default-src/);
+  const vendor = await fetch(base + '/vendor/maplibre-gl-6.20.0/maplibre-gl.css', { method: 'HEAD' });
+  assert.equal(vendor.status, 200);
+  assert.match(String(vendor.headers.get('cache-control')), /max-age=31536000, immutable/);
+});
+
 test('clé de logiciel exigée', async () => {
   assert.equal((await get('/api/v1/live', {})).status, 401);
   assert.equal((await get('/api/v1')).status, 200, 'la description reste ouverte');

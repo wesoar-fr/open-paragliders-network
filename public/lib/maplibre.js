@@ -2,10 +2,19 @@
 // la carte en 3D clignotait juste après un déplacement sur Chrome pour PC (vu le 04/11/2026, jamais sur la 2D).
 // MapLibre 6 n'existe qu'en module ES : ce module le pose en global (window.maplibregl) puis charge, dans l'ordre, les
 // scripts nommés par data-load de sa balise (#boot) ; un nom qui finit par « ! » se charge en module.
-import * as maplibregl from '/vendor/maplibre-gl-6.20.0/maplibre-gl.js';
+// Les scripts de la page se téléchargent tous en même temps que MapLibre (preload) ; ils ne s'exécutent qu'ensuite, dans
+// l'ordre : avant, chacun n'était demandé qu'une fois le précédent arrivé.
+const scripts = document.getElementById('boot').dataset.load.split(/\s+/).filter(Boolean);
+const VENDOR = '/vendor/maplibre-gl-6.20.0/';
+for (const src of [VENDOR + 'maplibre-gl-worker.js!', ...scripts]) {
+  const l = document.createElement('link');
+  if (src.endsWith('!')) { l.rel = 'modulepreload'; l.href = src.slice(0, -1); } else { l.rel = 'preload'; l.as = 'script'; l.href = src; }
+  document.head.append(l);
+}
+const maplibregl = await import(VENDOR + 'maplibre-gl.js');
 
 // même origine : MapLibre ouvre son worker en module directement
-maplibregl.setWorkerUrl('/vendor/maplibre-gl-6.20.0/maplibre-gl-worker.js');
+maplibregl.setWorkerUrl(VENDOR + 'maplibre-gl-worker.js');
 window.maplibregl = maplibregl;
 
 const load = src => new Promise((ok, ko) => {
@@ -17,4 +26,4 @@ const load = src => new Promise((ok, ko) => {
   s.onerror = () => ko(new Error(`script ${src}`));
   document.body.append(s);
 });
-for (const src of document.getElementById('boot').dataset.load.split(/\s+/).filter(Boolean)) await load(src);
+for (const src of scripts) await load(src);

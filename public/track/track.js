@@ -181,7 +181,7 @@ function onPilot(p) {
   return near(marker) || near(flagMark);
 }
 
-map.on('load', () => {
+map.once('style.load', () => {
   // les espaces aériens (airspaces.js), les obstacles (obstacles.js) les décollages et atterrissages (sites.js) puis les balises météo (stations.js) comme sur la carte publique, sous la trace et le pilote
   fetch('/api/v1').then(r => r.json()).then(d => {
     if (d.airspaces === true) new AirspaceLayer(map, { before: 'track-case', busy: onPilot });

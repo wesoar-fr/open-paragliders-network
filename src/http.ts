@@ -2,10 +2,10 @@
 // LiveTrack24 et les fichiers de la carte du back-office. Réponses JSON compressées (gzip) dès 1 Ko quand le client
 // le veut : sur une liaison mobile faible chaque octet compte.
 
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { brotliCompressSync, constants as zlibConst, gunzipSync, gzipSync } from 'node:zlib';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Airspaces, MAX_SPAN } from './airspaces.ts';
 import { Stations, MIN_KM as STATION_MIN_KM } from './stations.ts';
@@ -374,19 +374,48 @@ export class Api {
     throw new HttpError(404, 'not-found');
   }
 
+  /** les fichiers des pages, lus et compressés une fois (gzip et brotli), relus quand ils changent sur le disque */
+  private files = new Map<string, StaticFile>();
+
+  /** les pages et leurs scripts : depuis la mémoire, compressés d'avance, avec leur empreinte (ETag) pour qu'un
+   *  navigateur qui les a déjà reçoive un 304 sans corps. Ceux de public/vendor/ (un dossier par version) sont gardés
+   *  un an par le navigateur sans redemander ; les autres sont revérifiés à chaque visite (304 quand rien n'a changé),
+   *  pour qu'une nouvelle version arrive tout de suite */
   private static(req: IncomingMessage, res: ServerResponse, pathname: string) {
     let rel: string;
     try { rel = normalize(decodeURIComponent(pathname)).replace(/^(\.\.[/\\])+/, ''); } catch { throw new HttpError(400, 'bad-path'); }
     let file = join(PUBLIC, rel);
     if (file !== PUBLIC && !file.startsWith(PUBLIC + sep)) throw new HttpError(404, 'not-found');
-    if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
-    if (!existsSync(file) || !statSync(file).isFile()) throw new HttpError(404, 'not-found');
-    res.writeHead(200, {
-      'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache',
+    let st = statSync(file, { throwIfNoEntry: false });
+    if (st?.isDirectory()) { file = join(file, 'index.html'); st = statSync(file, { throwIfNoEntry: false }); }
+    if (!st?.isFile()) throw new HttpError(404, 'not-found');
+    let f = this.files.get(file);
+    if (!f || f.mtime !== st.mtimeMs || f.size !== st.size) {
+      const raw = readFileSync(file), type = MIME[extname(file)] ?? 'application/octet-stream';
+      const pack = /^(text\/|application\/(javascript|json|manifest)|image\/svg)/.test(type) && raw.length > 512;
+      f = {
+        mtime: st.mtimeMs, size: st.size, type, raw,
+        gz: pack ? gzipSync(raw, { level: 9 }) : null,
+        br: pack ? brotliCompressSync(raw, { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 9, [zlibConst.BROTLI_PARAM_SIZE_HINT]: raw.length } }) : null,
+        etag: '"' + createHash('sha256').update(raw).digest('base64url').slice(0, 22) + '"',
+      };
+      this.files.set(file, f);
+    }
+    const vendor = file.startsWith(join(PUBLIC, 'vendor') + sep);
+    const h: Record<string, string> = {
+      'Content-Type': f.type, ETag: f.etag, Vary: 'Accept-Encoding',
+      'Cache-Control': vendor ? 'public, max-age=31536000, immutable' : 'no-cache',
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'X-Robots-Tag': 'noindex, nofollow',
       ...(extname(file) === '.html' ? { 'Content-Security-Policy': this.csp } : {}),
-    });
-    createReadStream(file).pipe(res);
+    };
+    if (String(req.headers['if-none-match'] ?? '').split(/\s*,\s*/).includes(f.etag)) { res.writeHead(304, h); res.end(); return; }
+    const acc = String(req.headers['accept-encoding'] ?? '');
+    let body = f.raw;
+    if (f.br && /\bbr\b/.test(acc)) { body = f.br; h['Content-Encoding'] = 'br'; }
+    else if (f.gz && /\bgzip\b/.test(acc)) { body = f.gz; h['Content-Encoding'] = 'gzip'; }
+    h['Content-Length'] = String(body.length);
+    res.writeHead(200, h);
+    res.end(req.method === 'HEAD' ? undefined : body);
   }
 
   json(req: IncomingMessage, res: ServerResponse, status: number, body: unknown) {
@@ -412,6 +441,8 @@ export class Api {
     res.end(data);
   }
 }
+
+interface StaticFile { mtime: number; size: number; type: string; raw: Buffer; gz: Buffer | null; br: Buffer | null; etag: string }
 
 const NO_CORS = { 'Access-Control-Allow-Origin': '', 'Access-Control-Allow-Methods': '', 'Access-Control-Allow-Headers': '', 'Access-Control-Max-Age': '' };
 

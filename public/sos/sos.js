@@ -74,7 +74,7 @@ async function tick() {
   } catch { $('empty').hidden = false; $('empty').textContent = T.down; }
   setTimeout(tick, 15000);
 }
-map.on('load', () => {
+map.once('style.load', () => {
   map.addSource('tracks', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'tracks', type: 'line', source: 'tracks', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#c8102e', 'line-width': 3 } });
   loaded = true;

@@ -82,9 +82,9 @@ export class AirspaceLayer {
     if (!b || (h && b[0] >= h[0] && b[1] >= h[1] && b[2] <= h[2] && b[3] <= h[3])) return;
     const seq = ++this.seq;
     try {
-      const r = await fetch('/api/v1/airspaces?bbox=' + b.join(','));
+      const r = await mapBusy(fetch('/api/v1/airspaces?bbox=' + b.join(',')));
       if (!r.ok || seq !== this.seq) return;
-      const fc = await r.json();
+      const fc = await mapBusy(r.json());
       if (seq !== this.seq) return;
       this.have = b;
       this.map.getSource('airspaces')?.setData(AirspaceLayer.dress(fc));
@@ -113,7 +113,7 @@ export class AirspaceLayer {
   addLayers(before) {
     const m = this.map;
     m.addSource('airspaces', {
-      type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3,
+      type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3, maxzoom: 13,
       attribution: fr ? 'Espaces aériens © <a href="https://www.openaip.net">openAIP</a> (CC BY-NC 4.0)' : 'Airspaces © <a href="https://www.openaip.net">openAIP</a> (CC BY-NC 4.0)',
     });
     const at = before && m.getLayer(before) ? before : undefined;

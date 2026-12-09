@@ -53,9 +53,9 @@ class StationLayer {
     if (a && Date.now() - a.t < StationLayer.REFRESH_MS && r <= a.r && c.distanceTo(a.c) / 1000 + r / 2 <= a.r) return;
     const seq = ++this.seq;
     try {
-      const res = await fetch(`/api/v1/stations?lat=${c.lat.toFixed(3)}&lon=${c.lng.toFixed(3)}&r=${r}`);
+      const res = await mapBusy(fetch(`/api/v1/stations?lat=${c.lat.toFixed(3)}&lon=${c.lng.toFixed(3)}&r=${r}`));
       if (!res.ok || seq !== this.seq) return;
-      const list = await res.json();
+      const list = await mapBusy(res.json());
       if (seq !== this.seq || !Array.isArray(list)) return;
       this.list = list;
       this.at = { t: Date.now(), c, r };
@@ -92,7 +92,7 @@ class StationLayer {
   addLayers(before) {
     const m = this.map;
     m.addSource('stations', {
-      type: 'geojson', data: { type: 'FeatureCollection', features: [] },
+      type: 'geojson', data: { type: 'FeatureCollection', features: [] }, maxzoom: 14,
       attribution: this.fr ? 'Balises : winds.mobi et les réseaux cités sur chaque balise' : 'Weather stations: winds.mobi and the networks named on each station',
     });
     m.addLayer({
