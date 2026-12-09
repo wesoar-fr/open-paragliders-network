@@ -18,6 +18,10 @@ const BASE_CREDIT = 'Protomaps <a href="https://www.openstreetmap.org/copyright"
  *  par endroits 10 à 15 m plus bas que celui de l'appli : un pilote au sol y paraissait en l'air */
 const DEM_URL = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
 const DEM_TILE = 512, DEM_MAXZOOM = 12;
+/** le relief en 3D au plus au zoom 11 (512 px) : un point tous les ≈ 25 m, la « Précision du relief » 25 m de l'appli,
+ *  pour que la 3D ne rame pas (le pilote, 09/12/2026 : « Relief à 25m sur la carte en ligne seulement », « Sauf en 2d ») ;
+ *  à plat l'ombrage et les courbes restent à ≈ 12 m */
+const DEM_3D_MAXZOOM = 11;
 const DEM_CREDIT = 'Relief <a href="https://mapterhorn.com/attribution">© Mapterhorn</a>';
 /** relief à sa vraie hauteur (demande du 04/11 : plus d’exagération) ; les pilotes en 3D suivent la même échelle */
 const EXAGGERATION = 1;
@@ -129,7 +133,7 @@ function baseStyle() {
     sources: {
       [BASE]: { type: 'vector', tiles: [BASE_TILES], maxzoom: BASE_MAXZOOM, attribution: BASE_CREDIT },
       dem: { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: DEM_TILE, maxzoom: DEM_MAXZOOM, attribution: DEM_CREDIT },
-      'dem-3d': { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: DEM_TILE, maxzoom: DEM_MAXZOOM },
+      'dem-3d': { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: DEM_TILE, maxzoom: DEM_3D_MAXZOOM },
       contours: { type: 'vector', tiles: [contourTiles], maxzoom: 15 },
     },
     // brume et ciel de la vue 3D : ils donnent la profondeur aux crêtes lointaines
