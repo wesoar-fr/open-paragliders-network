@@ -198,8 +198,8 @@ class ObstacleLayer {
   // ── fiche au clic ──────────────────────────────────────────────────────────────────────────────────────────────
 
   click(e) {
-    // un décollage ou un atterrissage sous le doigt a sa propre fiche (sites.js)
-    if (this.busy(e.point) || (typeof SiteLayer === "function" && SiteLayer.under(this.map, e.point).length)) return;
+    // un décollage, un atterrissage ou une balise sous le doigt a sa propre fiche (sites.js, stations.js)
+    if (this.busy(e.point) || (typeof SiteLayer === 'function' && SiteLayer.under(this.map, e.point).length) || (typeof StationLayer === 'function' && StationLayer.under(this.map, e.point).length)) return;
     const p = e.point, r = 6;
     const layers = ObstacleLayer.LAYERS.filter(id => this.map.getLayer(id));
     const f = this.map.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers })[0];

@@ -205,7 +205,7 @@ function baseStyle() {
 }
 
 /** les icônes du fond et des sites, dessinées comme dans l'appli (icons.ts) : le sommet, le décollage (un rond marron et
- *  une voile blanche), l'atterrissage (une cible verte) ; faites quand une couche les demande */
+ *  une voile blanche), l'atterrissage (une cible verte), les flèches des balises ; faites quand une couche les demande */
 const MAP_ICON_PR = 2;
 function mapIcon(size, draw) {
   const c = document.createElement('canvas');
@@ -247,6 +247,17 @@ const MAP_ICONS = {
     ctx.beginPath(); ctx.arc(0, 0, 1.9, 0, TAU); ctx.fillStyle = '#FFFFFF'; ctx.fill();
   }),
 };
+// les balises météo : une flèche dans le sens où va le vent (tournée sur la carte), un anneau par calme ; vert, orange
+// au-dessus de 15 km/h (rafales 25), rouge au-dessus de 25 (rafales 35), gris pour une mesure de plus de 45 min
+const WS_COLORS = { green: '#00873F', orange: '#E08A00', red: '#CC1F1F', old: '#8A8A8A', calm: '#00873F' };
+for (const [cls, color] of Object.entries(WS_COLORS)) MAP_ICONS['ws-' + cls] = () => mapIcon(24, ctx => {
+  ctx.fillStyle = color; ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (cls === 'calm') ctx.arc(0, 0, 5, 0, Math.PI * 2);
+  else { ctx.moveTo(0, -10.5); ctx.lineTo(6.5, -1.5); ctx.lineTo(2, -1.5); ctx.lineTo(2, 9.5); ctx.lineTo(-2, 9.5); ctx.lineTo(-2, -1.5); ctx.lineTo(-6.5, -1.5); ctx.closePath(); }
+  ctx.stroke(); ctx.fill();
+  if (cls === 'calm') { ctx.fillStyle = '#FFFFFF'; ctx.beginPath(); ctx.arc(0, 0, 1.8, 0, Math.PI * 2); ctx.fill(); }
+});
 function addMapImages(map) {
   resolveImages(map, id => {
     const make = MAP_ICONS[id];

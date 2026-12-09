@@ -71,6 +71,8 @@ la clé, et le mot de passe du back-office (aussi dans `data/local.txt`). Clé e
 | `LEGAL_URL` | vide | mentions légales de l'exploitant (`https://…` : qui publie les pages publiques, son hébergeur), liées par « À propos » de la carte publique et par la page des alertes ; publique dans `GET /api/v1`. En France, une carte publique qui montre des pilotes nommés les demande (LCEN, art. 1-1) |
 | `OBSTACLES_URL` | paquets de WeSoar | obstacles aériens dessinés sur la carte publique (lignes électriques, câbles, antennes, éoliennes) : l'adresse `https://…/` des paquets par carré de 1° de WS Nav (`index.json`, `45_6.json`, `ch/` pour l'OFAC) ; absent = `https://nav.wesoar.fr/obstacles/cells/`, `off` = aucun. Publique dans `GET /api/v1` (`obstacles`) |
 | `SITES_URL` | paquets de WeSoar | décollages et atterrissages de vol libre (OpenStreetMap) dessinés sur la carte publique et le lien de suivi, comme dans l'appli WS Nav : l'adresse `https://…/` des paquets par carré de 1° (`index.json`, `45_6.json`) ; absent = `https://nav.wesoar.fr/sites/cells/` (un serveur qui les sert lui-même avec `PACKS_DIR` met `https://<son adresse>/data/sites/`), `off` = aucun. Publique dans `GET /api/v1` (`sites`) |
+| `STATIONS_WINDSMOBI` | non | `1` : les balises météo de winds.mobi (FFVL, OpenWindMap / Pioupiou, Holfuy, MeteoSuisse, SLF, METAR…) sur la carte publique et le lien de suivi, lues par le serveur et gardées 3 min par endroit (`GET /api/v1/stations`). Seulement avec l'accord de winds.mobi |
+| `STATIONS_URL` | aucun | un serveur de balises au format de winds.mobi, sa clé dans l'adresse (`https://…/stations.php?key=…`) : le serveur la lui envoie dans l'en-tête `X-WSNav-Key`, jamais aux pages. Mêlé à winds.mobi, une même balise gardée une fois |
 | `AIRSPACES_URL` | exports d'openAIP | où le serveur lit les espaces aériens de ses cartes (`fr_asp_v2.txt`… par pays, OpenAIR v2) ; absent = `https://storage.openaip.net/openaip-system-exports/`, `off` = aucun. Seul le serveur s'y connecte (rien à ajouter à la CSP des pages). `GET /api/v1` dit `airspaces: true` quand ils sont servis |
 | `VAPID_SUBJECT` | `CONTACT` | qui joindre pour les services de notification (`mailto:…` ou `https://…`) ; sans lui ni `CONTACT` : l'adresse du serveur |
 
@@ -124,8 +126,8 @@ src/lt24.ts      LiveTrack24
 public/live/     carte publique du jour (servie à /)
 public/admin/    carte du back-office
 public/lib/      partagé : basemap.js (fond et relief), air3d.js (pilotes en l'air en 3D), xc.js (distances, triangles,
-                 points XContest / CFD), flights.js (découpage en vols), obstacles.js, sites.js et airspaces.js (obstacles,
-                 décollages et atterrissages, espaces aériens), ground.js (hauteur du sol sous un pilote) ; xc.js et flights.js servent aussi au serveur
+                 points XContest / CFD), flights.js (découpage en vols), obstacles.js, sites.js, stations.js et airspaces.js
+                 (obstacles, décollages et atterrissages, balises météo, espaces aériens), ground.js (hauteur du sol sous un pilote) ; xc.js et flights.js servent aussi au serveur
 public/track/    page d'un lien de suivi
 public/sos/      page publique des SOS
 public/docs/     doc des développeurs, servie à /docs/

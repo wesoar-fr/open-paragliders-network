@@ -182,11 +182,12 @@ function onPilot(p) {
 }
 
 map.on('load', () => {
-  // les espaces aériens (airspaces.js), les obstacles (obstacles.js) puis les décollages et atterrissages (sites.js) comme sur la carte publique, sous la trace et le pilote
+  // les espaces aériens (airspaces.js), les obstacles (obstacles.js) les décollages et atterrissages (sites.js) puis les balises météo (stations.js) comme sur la carte publique, sous la trace et le pilote
   fetch('/api/v1').then(r => r.json()).then(d => {
     if (d.airspaces === true) new AirspaceLayer(map, { before: 'track-case', busy: onPilot });
     if (typeof d.obstacles === 'string' && /^https:\/\//.test(d.obstacles)) new ObstacleLayer(map, d.obstacles, { before: 'track-case', busy: onPilot });
     if (typeof d.sites === 'string' && /^https:\/\//.test(d.sites)) new SiteLayer(map, d.sites, { before: 'track-case', busy: onPilot });
+    if (d.stations === true) new StationLayer(map, { before: 'track-case', busy: onPilot });
   }).catch(() => { /* sans obstacles */ });
   map.addSource('track', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'track-case', type: 'line', source: 'track', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['+', ['get', 'w'], 3], 'line-opacity': 0.7 } });

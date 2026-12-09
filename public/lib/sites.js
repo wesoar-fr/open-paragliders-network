@@ -155,7 +155,8 @@ class SiteLayer {
   }
 
   click(e) {
-    if (this.busy(e.point)) return;
+    // une balise météo sous le doigt a sa propre fiche (stations.js)
+    if (this.busy(e.point) || (typeof StationLayer === 'function' && StationLayer.under(this.map, e.point).length)) return;
     const f = SiteLayer.under(this.map, e.point)[0];
     if (!f) return;
     const P = f.properties;

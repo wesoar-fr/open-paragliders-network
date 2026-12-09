@@ -8,6 +8,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Airspaces, MAX_SPAN } from './airspaces.ts';
+import { Stations, MIN_KM as STATION_MIN_KM } from './stations.ts';
 import { AppData } from './appdata.ts';
 import { AppError } from './apps.ts';
 import { parseArea, wire, wireGnd, type BBox, type Fix } from './fix.ts';
@@ -63,10 +64,14 @@ export class Api {
   airspaces: Airspaces | null;
   /** les données de /data/ (paquets, openAIP, NOTAM, ZSM) ; null : non réglées */
   readonly appData: AppData | null;
+  /** les balises météo des cartes (winds.mobi, serveur de balises), lues par le serveur ; null : aucune source réglée */
+  stations: Stations | null;
   constructor(svc: Service) {
     this.svc = svc; this.rate = new RateLimiter(svc.cfg.rateHttp); this.csp = cspOf(svc.cfg.obstaclesUrl, svc.cfg.sitesUrl);
     this.airspaces = svc.cfg.airspacesUrl ? new Airspaces(join(svc.cfg.dataDir, 'airspaces'), svc.cfg.airspacesUrl) : null;
     this.appData = svc.cfg.appData ? new AppData(svc.cfg.appData) : null;
+    const st = new Stations({ windsmobi: svc.cfg.stationsWindsmobi, server: svc.cfg.stationsUrl, ua: `open-paragliders-network/${VERSION}${svc.cfg.contact ? ` (+${svc.cfg.contact})` : ''}` });
+    this.stations = st.on ? st : null;
   }
 
   /** nom du logiciel si la clé est bonne ; '' quand le serveur est ouvert (aucune clé réglée) ; null : refusée */
@@ -150,6 +155,8 @@ export class Api {
     if (m === 'GET' && mm) return this.json(req, res, 200, svc.mapPilot(Number(mm[1]), q.get('since')));
     // les espaces aériens d'une vue, pour les cartes du serveur (openAIP, lu par le serveur : pas de CORS chez eux)
     if (m === 'GET' && path === '/api/v1/airspaces') return this.airspaceList(req, res, q);
+    // les balises météo autour d'un point, pour les cartes du serveur (lues par le serveur, gardées CACHE_MS)
+    if (m === 'GET' && path === '/api/v1/stations') return this.stationList(req, res, q);
     // X-WSNav-Key : l'en-tête des autres serveurs WeSoar (src/core/services.ts de WS Nav, keyedRequest)
     const app = this.appOf(req.headers['x-app-key'] ?? req.headers['x-wsnav-key'] ?? q.get('key'));
     if (app === null) throw new HttpError(401, 'app-key-required', 'clé de logiciel absente ou inconnue (en-tête X-App-Key)');
@@ -228,6 +235,25 @@ export class Api {
     res.end(data);
   }
 
+  /** GET /api/v1/stations?lat=&lon=&r= : les balises météo à moins de r km (60 à 150), les plus proches d'abord */
+  private async stationList(req: IncomingMessage, res: ServerResponse, q: URLSearchParams) {
+    if (!this.stations) throw new HttpError(404, 'not-found');
+    const lat = Number(q.get('lat')), lon = Number(q.get('lon')), r = Number(q.get('r') ?? STATION_MIN_KM);
+    if (!(Math.abs(lat) <= 85 && Math.abs(lon) <= 180 && r > 0) || q.get('lat') === null || q.get('lon') === null) throw new HttpError(400, 'bad-query', 'lat=…&lon=…&r=km');
+    let json: string;
+    try { json = await this.stations.near(lat, lon, r); } catch { throw new HttpError(503, 'stations-down', 'aucune source de balises ne répond'); }
+    const h: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=120', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };
+    let data = Buffer.from(json);
+    if (data.length > 2048 && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+      data = gzipSync(data);
+      h['Content-Encoding'] = 'gzip';
+      h.Vary = 'Accept-Encoding';
+    }
+    h['Content-Length'] = String(data.length);
+    res.writeHead(200, h);
+    res.end(data);
+  }
+
   info() {
     const c = this.svc.cfg;
     return {
@@ -235,7 +261,7 @@ export class Api {
       retentionH: c.retentionH, liveWindowS: c.liveWindowMin * 60, minEvery: c.minEvery, defaultEvery: c.defaultEvery,
       defaultTrailS: c.defaultTrailS, maxBatch: c.maxBatch, appKeyRequired: !this.svc.apps.open, lt24: c.lt24,
       ...(c.legalUrl ? { legal: c.legalUrl } : {}), ...(c.privacyUrl ? { privacy: c.privacyUrl } : {}),
-      ...(c.obstaclesUrl ? { obstacles: c.obstaclesUrl } : {}), ...(c.sitesUrl ? { sites: c.sitesUrl } : {}), ...(this.airspaces ? { airspaces: true } : {}),
+      ...(c.obstaclesUrl ? { obstacles: c.obstaclesUrl } : {}), ...(c.sitesUrl ? { sites: c.sitesUrl } : {}), ...(this.stations ? { stations: true } : {}), ...(this.airspaces ? { airspaces: true } : {}),
     };
   }
 

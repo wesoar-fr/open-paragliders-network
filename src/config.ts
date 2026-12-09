@@ -59,6 +59,10 @@ export interface Config {
   obstaclesUrl: string;
   /** les paquets de décollages et d'atterrissages de vol libre par carré de 1° (ceux de l'appli WS Nav), dessinés sur la carte publique et le lien de suivi ; vide = aucun */
   sitesUrl: string;
+  /** les balises météo des cartes : l'API de winds.mobi (STATIONS_WINDSMOBI=1, avec leur accord) ; vide = pas lue */
+  stationsWindsmobi: string;
+  /** les balises météo des cartes : un serveur de balises au format de winds.mobi (…/stations.php?key=…) ; vide = aucun */
+  stationsUrl: string;
   /** les fichiers OpenAIR par pays d'openAIP, que le serveur lit pour les espaces aériens de ses cartes ; vide = aucun */
   airspacesUrl: string;
   /** les données servies sous /data/ (appdata.ts) : paquets d'obstacles, copie d'openAIP, relais NOTAM et ZSM ; null = aucune */
@@ -70,6 +74,8 @@ export const OBSTACLES_URL = 'https://nav.wesoar.fr/obstacles/cells/';
 /** les paquets de décollages et d'atterrissages de WeSoar (OpenStreetMap), ceux de l'appli WS Nav, refaits chaque semaine,
  *  CORS ouvert ; un serveur qui les sert lui-même sous /data/sites/ (PACKS_DIR) le dit par SITES_URL */
 export const SITES_URL = 'https://nav.wesoar.fr/sites/cells/';
+/** l'API des balises de winds.mobi, lue seulement avec STATIONS_WINDSMOBI=1 (il faut leur accord) */
+export const WINDSMOBI_URL = 'https://winds.mobi/api/2.3/stations/';
 /** les exports par pays d'openAIP (fr_asp_v2.txt…), refaits chaque jour ; CC BY-NC 4.0 */
 export const AIRSPACES_URL = 'https://storage.openaip.net/openaip-system-exports/';
 
@@ -124,6 +130,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     legalUrl: /^https:\/\/\S+$/.test(env.LEGAL_URL ?? '') ? env.LEGAL_URL! : '',
     obstaclesUrl: obstaclesOf(env.OBSTACLES_URL),
     sitesUrl: obstaclesOf(env.SITES_URL, SITES_URL),
+    stationsWindsmobi: bool(env, 'STATIONS_WINDSMOBI', false) ? WINDSMOBI_URL : '',
+    stationsUrl: /^https:\/\/[^\s/]+\/\S*$/.test(env.STATIONS_URL?.trim() ?? '') ? env.STATIONS_URL!.trim() : '',
     airspacesUrl: obstaclesOf(env.AIRSPACES_URL, AIRSPACES_URL),
     appData: appDataOf(env),
   };

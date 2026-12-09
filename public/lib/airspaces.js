@@ -144,8 +144,9 @@ export class AirspaceLayer {
   click(e) {
     const m = this.map, p = e.point, r = 6;
     if (m.getZoom() < AirspaceLayer.MIN_Z || this.busy(p)) return;
-    // un décollage ou un atterrissage sous le doigt a sa propre fiche (sites.js)
+    // un décollage, un atterrissage ou une balise sous le doigt a sa propre fiche (sites.js, stations.js)
     if (typeof SiteLayer === 'function' && SiteLayer.under(m, p).length) return;
+    if (typeof StationLayer === 'function' && StationLayer.under(m, p).length) return;
     // un obstacle sous le doigt a sa propre fiche (obstacles.js)
     const ob = typeof ObstacleLayer === 'function' ? ObstacleLayer.LAYERS.filter(id => m.getLayer(id)) : [];
     if (ob.length && m.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers: ob }).length) return;
