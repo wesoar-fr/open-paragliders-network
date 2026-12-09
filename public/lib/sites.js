@@ -175,6 +175,15 @@ class SiteLayer {
     box.append(b);
     if (P.altText) box.append(document.createElement('br'), 'Altitude ' + P.altText);
     if (P.osm && P.osm !== P.name) box.append(document.createElement('br'), P.osm);
+    // pour y aller : l'endroit dans Google Maps, qui donne l'itinéraire (le pilote, 09/12/2026)
+    const [lon, lat] = f.geometry.coordinates;
+    const a = document.createElement('a');
+    a.href = `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lon.toFixed(6)}`;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = this.fr ? 'Ouvrir dans Google Maps' : 'Open in Google Maps';
+    a.style.cssText = 'display:inline-block;margin-top:6px;font-weight:600;color:#0b6bcb';
+    box.append(document.createElement('br'), a);
     new maplibregl.Popup({ closeButton: false, maxWidth: '260px' }).setLngLat(f.geometry.coordinates).setDOMContent(box).addTo(this.map);
   }
 }
