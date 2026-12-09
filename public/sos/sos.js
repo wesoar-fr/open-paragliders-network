@@ -23,7 +23,9 @@ fetch('/api/v1').then(r => r.json()).then(d => {
   $('panel').append(p);
 }).catch(() => { /* sans liens */ });
 
-const map = new maplibregl.Map({ container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty', center: [6.1, 45.9], zoom: 5, attributionControl: { compact: true } });
+// le fond de carte de l'appli WS Nav, comme les autres pages (basemap.js)
+const map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [6.1, 45.9], zoom: 5, maxPitch: MAX_PITCH, pixelRatio: PIXEL_RATIO, attributionControl: { compact: true } });
+addMapImages(map);
 let markers = [], loaded = false, framed = false;
 const span = s => (s < 90 ? Math.round(s) + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h');
 const has = p => p.lat !== null && p.lon !== null;

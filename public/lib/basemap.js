@@ -1,10 +1,17 @@
-// Le fond de carte « Naturel » de WS Nav pour les cartes du serveur (back-office, carte publique, lien de suivi) :
-// couleurs vues d'avion (forêts sombres, alpages, éboulis, neige, lacs profonds), ombrage « Lisible » à quatre lumières, courbes de niveau, sommets, et le relief en
-// 3D avec son ciel. OpenMapTiles (OpenFreeMap) et le relief de Mapterhorn, celui de l'appli WS Nav, sans clé. Le relief
-// sert une seule fois ses tuiles à la teinte, à l'ombrage et aux courbes.
+// Le fond de carte « Naturel » de l'appli WS Nav pour les cartes du serveur (back-office, carte publique, lien de suivi),
+// le même que sur le téléphone : couleurs vues d'avion (forêts sombres, alpages, éboulis, neige, lacs profonds), ombrage
+// « Lisible » à quatre lumières, courbes de niveau, sommets avec leur icône, et le relief en 3D avec son ciel. Copié de
+// l'appli (src/map/baseStyles.ts : NATURAL, vectorStyle ; src/map/layers.ts : addRelief ; src/map/icons.ts : les
+// icônes) : changer les deux ensemble. Les tuiles vectorielles Protomaps (OpenStreetMap, zoom 14 au plus) et les polices
+// viennent du serveur de cartes de WeSoar, comme pour l'appli ; le relief de Mapterhorn, sans clé. Le relief sert une
+// seule fois ses tuiles à la teinte, à l'ombrage et aux courbes.
 'use strict';
 
-const OMT = 'https://tiles.openfreemap.org/planet';
+/** le serveur de cartes de l'appli WS Nav (tools/maps-server) : tuiles Protomaps et polices, CORS ouvert */
+const MAPS_SERVER = 'https://nav.wesoar.fr/maps';
+const BASE_TILES = MAPS_SERVER + '/tiles/{z}/{x}/{y}.mvt', BASE_GLYPHS = MAPS_SERVER + '/fonts/{fontstack}/{range}.pbf', BASE_MAXZOOM = 14;
+const BASE = 'basemap';
+const BASE_CREDIT = 'Protomaps <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>';
 /** tuiles Terrarium de 512 px en WebP : les données ouvertes de chaque pays (IGN RGE ALTI, swissALTI3D…), Copernicus
  *  GLO-30 ailleurs. Leur zoom 12 (≈ 13 m à 46° N) existe partout ; le 13 seulement où un pays donne plus fin (404
  *  ailleurs), il n'est pas demandé. Jusqu'au 05/12/2026 : Mapzen (256 px, ≈ 27 m, surtout SRTM), dont le relief était
@@ -21,38 +28,106 @@ const PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 2);
 const GROUND = '#93A566';
 /** inclinaison de la vue 3D, et la plus forte permise */
 const PITCH_3D = 62, MAX_PITCH = 75;
+/** le zoom de vol de l'appli : les icônes et les textes à leur taille ; plus petits en dézoomant, un peu plus grands au
+ *  zoom 14 (layers.ts atZoom, iconAtZoom) */
+const FLY_ZOOM = 11.2;
+const atZoom = (v, min = 0, grow = 1.25) => ['interpolate', ['linear'], ['zoom'], 9, Math.max(min, v * 0.8), FLY_ZOOM, v, 14, v * grow];
+const iconAtZoom = v => ['interpolate', ['linear'], ['zoom'], 9, v * 0.55, FLY_ZOOM, v, 14, v * 1.25];
+/** les noms de la carte (villes, lacs, sommets, courbes) : 9,5 au zoom de vol, 8,5 au zoom 9, 10,5 au zoom 14 */
+const BG_TEXT = atZoom(9.5, 8.5, 10.5 / 9.5);
+/** les textes de l'appli posés sur la carte (décollages…) : 11 au zoom de vol, jamais sous 9, 12 au zoom 14 */
+const MARK_TEXT = atZoom(11, 9, 12 / 11);
+/** pâle dézoomé : 40 % au zoom 9, entier au zoom de vol (layers.ts fadeAtZoom) */
+const FADE_AT_ZOOM = ['interpolate', ['linear'], ['zoom'], 9, 0.4, FLY_ZOOM, 1];
+/** routes et rivières plus pâles dézoomé : 40 % au zoom 10, entières au zoom 12 */
+const zoomedOutFade = (o = 1) => ['interpolate', ['linear'], ['zoom'], 10, 0.4 * o, 12, o];
+const FONT_B = ['Noto Sans Bold'], FONT_R = ['Noto Sans Regular'];
+/** les noms dans la langue du navigateur quand la carte les a (name:fr, name:en…) */
+const MAP_LANG = (navigator.language || 'en').slice(0, 2).toLowerCase();
+const nameField = () => ['coalesce', ['get', 'name:' + MAP_LANG], ['get', 'name']];
 
 const demSource = new mlcontour.DemSource({ url: DEM_URL, encoding: 'terrarium', maxzoom: DEM_MAXZOOM, worker: true, cacheSize: 120, timeoutMs: 15000 });
 demSource.setupMaplibre(maplibregl);
 
+// des courbes à partir du zoom 10, tous les 100 m, maîtresses tous les 500 m (contours.ts CONTOUR_THRESHOLDS)
 const contourTiles = demSource.contourProtocolUrl({
   multiplier: 1, contourLayer: 'contours', elevationKey: 'ele', levelKey: 'level', extent: 4096, buffer: 1, overzoom: 1,
-  // [mineure, maîtresse] en mètres selon le zoom
-  thresholds: { 10: [200, 1000], 11: [100, 500], 12: [100, 500], 13: [50, 250], 14: [20, 100] },
+  thresholds: { 10: [100, 500] },
 });
 
-// l'ombrage « Lisible » du fond « Naturel » de WS Nav : quatre lumières basses fixes, liées à l'écran. Pas d'ombre du
-// vrai soleil : rasante le soir et nulle la nuit, elle assombrit toute la carte
+// l'ombrage « Lisible » du fond « Naturel » : quatre lumières basses fixes, liées à la carte (l'ombre reste sur le relief
+// quand la carte tourne). Pas d'ombre du vrai soleil : rasante le soir et nulle la nuit, elle assombrit toute la carte
 const RELIEF = {
   altitude: [18, 28, 18, 34],
   highlight: ['rgba(255,243,215,0.62)', 'rgba(255,243,215,0.88)', 'rgba(255,243,215,0.62)', 'rgba(255,243,215,0.30)'],
   shadow: ['rgba(14,22,36,0.80)', 'rgba(14,22,36,1)', 'rgba(14,22,36,0.80)', 'rgba(14,22,36,0.34)'],
+  contour: { minor: 'rgba(60,50,35,0.22)', major: 'rgba(60,50,35,0.45)', label: '#3F3526', minorWidth: 0.6, majorWidth: 1.1 },
 };
+/** le fond « Naturel » de l'appli (baseStyles.ts NATURAL) */
+const NATURAL = {
+  bg: '#93A566',
+  hypso: [0, '#A2AD70', 500, '#93A566', 1000, '#86995B', 1500, '#8C9A5F', 1900, '#9D9B6D', 2150, '#A29C88',
+    2400, '#A3A19C', 2900, '#B9B8B6', 3200, '#D8D9DA', 3500, '#F1F3F5'],
+  cover: [
+    { id: 'farmland', ground: 'farmland', color: '#B9B678', opacity: 0.5 },
+    { id: 'grass', ground: 'grass', color: '#8DA35C', opacity: 0.4 },
+    { id: 'wetland', ground: 'wetland', color: '#6F8B60', opacity: 0.45 },
+    { id: 'sand', ground: 'sand', color: '#D8CCA6', opacity: 0.65 },
+    { id: 'rock', ground: 'rock', color: '#AEADA9', opacity: 0.9 },
+    { id: 'wood', ground: 'wood', color: '#46653A', opacity: 0.66, soft: true },
+    { id: 'glacier', ground: 'glacier', color: '#EEF2F6', opacity: 0.92 },
+  ],
+  urban: ['#E0C9A0', 0.88], industry: ['#C6C1B4', 0.92], water: '#41708C', waterEdge: 'rgba(40,70,90,0.6)', waterway: '#57829E',
+  buildings: ['#8C7566', 0.95], buildingEdge: '#5A483C',
+  paths: '#6F6350', rail: '#5F5B55', roadMinor: '#D6D1C6', roadCase: '#7D786E', roadMid: '#E2DDD2', roadMajor: '#ECE6D8',
+  caseOpacity: 0.55, place: '#262626', waterName: '#2E5670',
+};
+/** les sortes de sol de Protomaps : landuse (OpenStreetMap, tous zooms) et landcover (Daylight, zooms 0 à 7) */
+const GROUND_KINDS = {
+  farmland: { use: ['farmland', 'orchard', 'vineyard'], cover: ['farmland'] },
+  grass: { use: ['grass', 'grassland', 'meadow', 'heath', 'scrub', 'village_green'], cover: ['grassland', 'scrub'] },
+  wetland: { use: ['wetland', 'marsh', 'swamp', 'bog'], cover: [] },
+  sand: { use: ['sand', 'beach'], cover: [] },
+  rock: { use: ['bare_rock', 'scree', 'shingle', 'rock'], cover: ['barren'] },
+  wood: { use: ['wood', 'forest'], cover: ['forest'] },
+  glacier: { use: ['glacier'], cover: ['glacier'] },
+};
+
 function baseStyle() {
+  const v = NATURAL;
   const z = (...stops) => ['interpolate', ['exponential', 1.5], ['zoom'], ...stops];
-  const cls = (...c) => ['match', ['get', 'class'], c, true, false];
-  const major = cls('motorway', 'trunk'), mid = cls('primary', 'secondary'), minor = cls('tertiary', 'minor');
-  const omt = (id, type, layer, rest) => ({ id, type, source: 'openmaptiles', 'source-layer': layer, ...rest });
+  const kindIs = (...c) => ['match', ['get', 'kind'], c, true, false];
+  const detail = (...c) => ['match', ['get', 'kind_detail'], c, true, false];
+  const lines = ['match', ['geometry-type'], ['LineString', 'MultiLineString'], true, false];
+  const polygons = ['match', ['geometry-type'], ['Polygon', 'MultiPolygon'], true, false];
+  const MAJOR = detail('motorway', 'motorway_link', 'trunk', 'trunk_link');
+  const MID = detail('primary', 'primary_link', 'secondary', 'secondary_link');
+  const MINOR = detail('tertiary', 'tertiary_link', 'residential', 'unclassified', 'living_street');
+  // villes, bourgs à partir du zoom 9, villages à partir du 12,5 ; les plus grandes d'abord
+  const PLACES = ['step', ['zoom'], detail('city'), 9, detail('city', 'town'), 12.5, detail('city', 'town', 'village')];
   const round = { 'line-cap': 'round', 'line-join': 'round' };
-  const name = ['coalesce', ['get', 'name:fr'], ['get', 'name']];
-  const halo = 'rgba(255,255,255,0.9)', bold = ['Noto Sans Bold'], regular = ['Noto Sans Regular'];
-  const contourColor = { minor: 'rgba(60,50,35,0.22)', major: 'rgba(60,50,35,0.45)' };
-  const wood = cls('wood'), soft = z(9, 2, 12, 5, 14, 8, 16, 12);
+  const halo = 'rgba(255,255,255,0.9)';
+  const layer = (id, type, sourceLayer, rest) => ({ id, type, source: BASE, 'source-layer': sourceLayer, ...rest });
+  // une sorte de sol : celle d'OpenStreetMap à partir du zoom 8, la couverture grossière en dessous
+  const ground = (id, g, paint, type = 'fill', layout) => {
+    const k = GROUND_KINDS[g], lay = layout ? { layout } : {};
+    return [
+      ...(k.cover.length ? [layer(id + '-lc', type, 'landcover', { maxzoom: 8, filter: kindIs(...k.cover), paint, ...lay })] : []),
+      layer(id, type, 'landuse', { ...(k.cover.length ? { minzoom: 8 } : {}), filter: kindIs(...k.use), paint, ...lay }),
+    ];
+  };
+  const soft = z(9, 2, 12, 5, 14, 8, 16, 12);
+  // les lisières adoucies : une ligne floue de même couleur sur le contour, comme vue d'avion
+  const cover = glacier => v.cover.filter(c => (c.ground === 'glacier') === glacier).flatMap(c => [
+    ...ground(c.id, c.ground, { 'fill-color': c.color, 'fill-opacity': c.opacity }),
+    ...(c.soft ? ground(c.id + '-soft', c.ground, { 'line-color': c.color, 'line-opacity': c.opacity * 0.6, 'line-width': soft, 'line-blur': soft }, 'line', { 'line-join': 'round' }) : []),
+  ]);
+  const contour = level => ({ type: 'line', source: 'contours', 'source-layer': 'contours', filter: level ? ['>', ['get', 'level'], 0] : ['==', ['get', 'level'], 0] });
   return {
     version: 8,
-    glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+    glyphs: BASE_GLYPHS,
     sources: {
-      openmaptiles: { type: 'vector', url: OMT, attribution: 'OpenFreeMap © OpenMapTiles · données <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>' },
+      [BASE]: { type: 'vector', tiles: [BASE_TILES], maxzoom: BASE_MAXZOOM, attribution: BASE_CREDIT },
       dem: { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: DEM_TILE, maxzoom: DEM_MAXZOOM, attribution: DEM_CREDIT },
       'dem-3d': { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: DEM_TILE, maxzoom: DEM_MAXZOOM },
       contours: { type: 'vector', tiles: [contourTiles], maxzoom: 15 },
@@ -63,73 +138,132 @@ function baseStyle() {
       'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 10, 1, 13, 0],
     },
     layers: [
-      { id: 'bg', type: 'background', paint: { 'background-color': GROUND } },
+      { id: 'bg', type: 'background', paint: { 'background-color': v.bg } },
       // prés et champs en bas, alpages olive, pierre grise nue au-dessus de 2300 m, puis la neige
-      { id: 'hypso', type: 'color-relief', source: 'dem', paint: {
-        'color-relief-color': ['interpolate', ['linear'], ['elevation'], 0, '#A2AD70', 500, '#93A566', 1000, '#86995B', 1500, '#8C9A5F', 1900, '#9D9B6D',
-          2150, '#A29C88', 2400, '#A3A19C', 2900, '#B9B8B6', 3200, '#D8D9DA', 3500, '#F1F3F5'],
-        'color-relief-opacity': 1,
-      } },
-      omt('farmland', 'fill', 'landcover', { filter: cls('farmland'), paint: { 'fill-color': '#B9B678', 'fill-opacity': 0.5 } }),
-      omt('grass', 'fill', 'landcover', { filter: cls('grass'), paint: { 'fill-color': '#8DA35C', 'fill-opacity': 0.4 } }),
-      omt('wetland', 'fill', 'landcover', { filter: cls('wetland'), paint: { 'fill-color': '#6F8B60', 'fill-opacity': 0.45 } }),
-      omt('sand', 'fill', 'landcover', { filter: cls('sand'), paint: { 'fill-color': '#D8CCA6', 'fill-opacity': 0.65 } }),
-      omt('rock', 'fill', 'landcover', { filter: cls('rock'), paint: { 'fill-color': '#AEADA9', 'fill-opacity': 0.9 } }),
-      // forêt sombre au bord adouci : une ligne floue de même couleur sur le contour, comme une lisière vue d'avion
-      omt('wood', 'fill', 'landcover', { filter: wood, paint: { 'fill-color': '#46653A', 'fill-opacity': 0.66 } }),
-      omt('wood-soft', 'line', 'landcover', { filter: wood, layout: { 'line-join': 'round' }, paint: { 'line-color': '#46653A', 'line-opacity': 0.4, 'line-width': soft, 'line-blur': soft } }),
+      { id: 'hypso', type: 'color-relief', source: 'dem', paint: { 'color-relief-color': ['interpolate', ['linear'], ['elevation'], ...v.hypso], 'color-relief-opacity': 1 } },
+      ...cover(false),
       // villages en beige clair, l'industrie, les voies ferrées et les carrières en gris à part
-      omt('urban', 'fill', 'landuse', { filter: cls('residential', 'commercial', 'retail'), paint: { 'fill-color': '#E0C9A0', 'fill-opacity': 0.88 } }),
-      omt('industry', 'fill', 'landuse', { filter: cls('industrial', 'railway', 'garages', 'quarry'), paint: { 'fill-color': '#C6C1B4', 'fill-opacity': 0.92 } }),
-      omt('glacier', 'fill', 'landcover', { filter: ['==', ['get', 'subclass'], 'glacier'], paint: { 'fill-color': '#EEF2F6', 'fill-opacity': 0.92 } }),
-      // plusieurs lumières liées à l'écran : le relief ne paraît jamais inversé, quelle que soit l'orientation
+      layer('urban', 'fill', 'landuse', { filter: kindIs('residential', 'commercial', 'retail'), paint: { 'fill-color': v.urban[0], 'fill-opacity': v.urban[1] } }),
+      layer('industry', 'fill', 'landuse', { filter: kindIs('industrial', 'railway', 'garages', 'quarry'), paint: { 'fill-color': v.industry[0], 'fill-opacity': v.industry[1] } }),
+      ...cover(true),
+      // plusieurs lumières liées à la carte : le relief ne paraît jamais inversé et ne bouge pas quand la carte tourne
       { id: 'relief', type: 'hillshade', source: 'dem', paint: {
         'hillshade-method': 'multidirectional',
-        'hillshade-illumination-anchor': 'viewport',
+        'hillshade-illumination-anchor': 'map',
         'hillshade-illumination-direction': [270, 315, 0, 225],
         'hillshade-illumination-altitude': RELIEF.altitude,
         'hillshade-highlight-color': RELIEF.highlight,
         'hillshade-shadow-color': RELIEF.shadow,
         'hillshade-exaggeration': 1,
       } },
-      omt('water', 'fill', 'water', { paint: { 'fill-color': '#41708C' } }),
-      omt('water-edge', 'line', 'water', { paint: { 'line-color': 'rgba(40,70,90,0.6)', 'line-width': 0.7 } }),
-      omt('waterway', 'line', 'waterway', { paint: { 'line-color': '#57829E', 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 14, 2] } }),
-      omt('boundary', 'line', 'boundary', { filter: ['all', ['==', ['get', 'admin_level'], 2], ['!=', ['get', 'maritime'], 1]], paint: { 'line-color': '#8A7E9C', 'line-width': 1.2, 'line-dasharray': [3, 2] } }),
-      omt('buildings', 'fill', 'building', { minzoom: 13, paint: { 'fill-color': '#8C7566', 'fill-opacity': 0.95, 'fill-outline-color': '#5A483C' } }),
-      omt('paths', 'line', 'transportation', { minzoom: 13, filter: cls('track', 'path'), paint: { 'line-color': '#6F6350', 'line-width': 0.8, 'line-dasharray': [2, 1.5] } }),
-      omt('rail', 'line', 'transportation', { minzoom: 10, filter: cls('rail'), paint: { 'line-color': '#5F5B55', 'line-width': 1, 'line-dasharray': [4, 2] } }),
-      omt('roads-minor', 'line', 'transportation', { minzoom: 12, filter: minor, layout: round, paint: { 'line-color': '#D6D1C6', 'line-width': z(12, 0.8, 16, 4) } }),
-      omt('roads-mid-case', 'line', 'transportation', { filter: mid, layout: round, paint: { 'line-color': '#7D786E', 'line-opacity': 0.55, 'line-width': z(7, 0.5, 10, 1.3, 14, 4.5, 16, 8) } }),
-      omt('roads-major-case', 'line', 'transportation', { filter: major, layout: round, paint: { 'line-color': '#7D786E', 'line-opacity': 0.55, 'line-width': z(6, 0.8, 10, 2, 14, 6.5, 16, 11) } }),
-      omt('roads-mid', 'line', 'transportation', { minzoom: 9.5, filter: mid, layout: round, paint: { 'line-color': '#E2DDD2', 'line-width': z(10, 0.4, 14, 3, 16, 6) } }),
-      omt('roads-major', 'line', 'transportation', { minzoom: 9.5, filter: major, layout: round, paint: { 'line-color': '#ECE6D8', 'line-width': z(10, 0.8, 14, 4.5, 16, 8.5) } }),
-      omt('lifts', 'line', 'transportation', { filter: cls('aerialway', 'cable_car', 'gondola'), paint: { 'line-color': '#D11F2E', 'line-width': 1.6, 'line-dasharray': [2, 1] } }),
-      { id: 'contour-minor', type: 'line', source: 'contours', 'source-layer': 'contours', filter: ['==', ['get', 'level'], 0], paint: { 'line-color': contourColor.minor, 'line-width': 0.6 } },
-      { id: 'contour-major', type: 'line', source: 'contours', 'source-layer': 'contours', filter: ['>', ['get', 'level'], 0], paint: { 'line-color': contourColor.major, 'line-width': 1.1 } },
-      { id: 'contour-label', type: 'symbol', source: 'contours', 'source-layer': 'contours', filter: ['>', ['get', 'level'], 0],
-        layout: { 'symbol-placement': 'line', 'text-size': 10, 'text-field': ['concat', ['number-format', ['get', 'ele'], {}], ' m'], 'text-font': regular },
-        paint: { 'text-color': '#3F3526', 'text-halo-color': 'rgba(255,255,255,0.85)', 'text-halo-width': 1.2 } },
+      layer('water', 'fill', 'water', { filter: polygons, paint: { 'fill-color': v.water } }),
+      layer('water-edge', 'line', 'water', { filter: polygons, paint: { 'line-color': v.waterEdge, 'line-width': 0.7 } }),
+      layer('waterway', 'line', 'water', { filter: lines, paint: { 'line-color': v.waterway, 'line-opacity': zoomedOutFade(), 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 14, 2] } }),
+      layer('boundary', 'line', 'boundaries', { filter: ['==', ['get', 'kind'], 'country'], paint: { 'line-color': '#8A7E9C', 'line-width': 1.2, 'line-dasharray': [3, 2] } }),
+      layer('buildings', 'fill', 'buildings', { minzoom: 13, paint: { 'fill-color': v.buildings[0], 'fill-opacity': v.buildings[1], 'fill-outline-color': v.buildingEdge } }),
+      layer('paths', 'line', 'roads', { minzoom: 13, filter: kindIs('path'), paint: { 'line-color': v.paths, 'line-width': 0.8, 'line-dasharray': [2, 1.5] } }),
+      layer('rail', 'line', 'roads', { minzoom: 10, filter: kindIs('rail'), paint: { 'line-color': v.rail, 'line-width': 1, 'line-dasharray': [4, 2] } }),
+      layer('roads-minor', 'line', 'roads', { minzoom: 12, filter: MINOR, layout: round, paint: { 'line-color': v.roadMinor, 'line-width': z(12, 0.8, 16, 4) } }),
+      layer('roads-mid-case', 'line', 'roads', { filter: MID, layout: round, paint: { 'line-color': v.roadCase, 'line-opacity': zoomedOutFade(v.caseOpacity), 'line-width': z(7, 0.5, 10, 1.3, 14, 4.5, 16, 8) } }),
+      layer('roads-major-case', 'line', 'roads', { filter: MAJOR, layout: round, paint: { 'line-color': v.roadCase, 'line-opacity': zoomedOutFade(v.caseOpacity), 'line-width': z(6, 0.8, 10, 2, 14, 6.5, 16, 11) } }),
+      layer('roads-mid', 'line', 'roads', { minzoom: 9.5, filter: MID, layout: round, paint: { 'line-color': v.roadMid, 'line-opacity': zoomedOutFade(), 'line-width': z(10, 0.4, 14, 3, 16, 6) } }),
+      layer('roads-major', 'line', 'roads', { minzoom: 9.5, filter: MAJOR, layout: round, paint: { 'line-color': v.roadMajor, 'line-opacity': zoomedOutFade(), 'line-width': z(10, 0.8, 14, 4.5, 16, 8.5) } }),
+      layer('lifts', 'line', 'roads', { filter: kindIs('aerialway'), paint: { 'line-color': '#D11F2E', 'line-width': 1.6, 'line-dasharray': [2, 1] } }),
+      { id: 'contour-minor', ...contour(false), paint: { 'line-color': RELIEF.contour.minor, 'line-width': RELIEF.contour.minorWidth, 'line-opacity': FADE_AT_ZOOM } },
+      { id: 'contour-major', ...contour(true), paint: { 'line-color': RELIEF.contour.major, 'line-width': RELIEF.contour.majorWidth, 'line-opacity': FADE_AT_ZOOM } },
+      // l'altitude sur les seules courbes des 500 m, une fois tous les 500 px le long de la ligne
+      { id: 'contour-label', type: 'symbol', source: 'contours', 'source-layer': 'contours', filter: ['==', ['%', ['get', 'ele'], 500], 0],
+        layout: { 'symbol-placement': 'line', 'symbol-spacing': 500, 'text-max-angle': 80, 'text-size': BG_TEXT, 'text-field': ['concat', ['number-format', ['get', 'ele'], {}], ' m'], 'text-font': FONT_R },
+        paint: { 'text-color': RELIEF.contour.label, 'text-halo-color': 'rgba(255,255,255,0.85)', 'text-halo-width': 1.2, 'text-opacity': FADE_AT_ZOOM } },
       // peu de villages : les sommets restent au-dessus
-      omt('places', 'symbol', 'place', {
-        filter: ['step', ['zoom'], ['==', ['get', 'class'], 'city'], 9, cls('city', 'town'), 12.5, cls('city', 'town', 'village')],
+      layer('places', 'symbol', 'places', {
+        filter: PLACES,
         layout: {
-          'text-field': name, 'text-font': ['match', ['get', 'class'], 'village', ['literal', regular], ['literal', bold]],
-          'text-size': ['match', ['get', 'class'], 'city', 14, 'town', 12, 10.5], 'text-padding': 12, 'symbol-sort-key': ['coalesce', ['get', 'rank'], 99],
+          'text-field': nameField(), 'text-font': ['match', ['get', 'kind_detail'], 'village', ['literal', FONT_R], ['literal', FONT_B]],
+          'text-size': BG_TEXT, 'text-padding': 12, 'symbol-sort-key': ['-', 20, ['coalesce', ['get', 'population_rank'], 0]],
         },
-        paint: { 'text-color': '#262626', 'text-halo-color': halo, 'text-halo-width': 1.4 },
+        paint: { 'text-color': v.place, 'text-halo-color': halo, 'text-halo-width': 1.4 },
       }),
-      omt('water-names', 'symbol', 'water_name', {
-        layout: { 'text-field': name, 'text-font': ['literal', ['Noto Sans Italic']], 'text-size': 12 },
-        paint: { 'text-color': '#2E5670', 'text-halo-color': halo, 'text-halo-width': 1.2 },
+      layer('water-names', 'symbol', 'water', {
+        filter: ['all', ['==', ['geometry-type'], 'Point'], ['has', 'name']],
+        layout: { 'text-field': nameField(), 'text-font': ['literal', ['Noto Sans Italic']], 'text-size': BG_TEXT },
+        paint: { 'text-color': v.waterName, 'text-halo-color': halo, 'text-halo-width': 1.2 },
       }),
-      omt('peaks', 'symbol', 'mountain_peak', {
-        minzoom: 9, filter: ['has', 'ele'],
-        layout: { 'text-field': ['concat', name, '\n', ['to-string', ['get', 'ele']], ' m'], 'text-font': bold, 'text-size': 11.5, 'symbol-sort-key': ['-', 0, ['to-number', ['get', 'ele'], 0]] },
+      // sommets, cols et volcans à partir du zoom 11 : l'icône sur le sommet, l'altitude à sa droite, le nom dessous
+      layer('peaks', 'symbol', 'pois', {
+        minzoom: 11, filter: ['all', ['match', ['get', 'kind'], ['peak', 'volcano', 'saddle'], true, false], ['has', 'elevation']],
+        layout: {
+          'icon-image': 'peak', 'icon-anchor': 'center', 'icon-size': atZoom(1),
+          'text-field': ['concat', ['to-string', ['round', ['to-number', ['get', 'elevation'], 0]]], ' m', '\n', nameField()],
+          'text-font': FONT_B, 'text-size': BG_TEXT, 'text-anchor': 'top-left', 'text-justify': 'left', 'text-offset': [0.8, -0.23],
+          'symbol-sort-key': ['-', 0, ['to-number', ['get', 'elevation'], 0]],
+        },
         paint: { 'text-color': '#2A1E12', 'text-halo-color': halo, 'text-halo-width': 1.6 },
       }),
     ],
   };
+}
+
+/** les icônes du fond et des sites, dessinées comme dans l'appli (icons.ts) : le sommet, le décollage (un rond marron et
+ *  une voile blanche), l'atterrissage (une cible verte) ; faites quand une couche les demande */
+const MAP_ICON_PR = 2;
+function mapIcon(size, draw) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size * MAP_ICON_PR;
+  const ctx = c.getContext('2d');
+  ctx.scale(MAP_ICON_PR, MAP_ICON_PR);
+  ctx.translate(size / 2, size / 2);
+  draw(ctx);
+  return ctx.getImageData(0, 0, c.width, c.height);
+}
+const MAP_ICONS = {
+  peak: () => mapIcon(16, ctx => {
+    ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(-4.2, 7); ctx.lineTo(0, 0); ctx.lineTo(1.7, 3.2); ctx.lineTo(2.9, 2.2); ctx.lineTo(5.2, 7); ctx.closePath();
+    ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.fillStyle = '#5C4632'; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(1, 1.9); ctx.lineTo(0.3, 1.5); ctx.lineTo(-0.4, 2.1); ctx.lineTo(-1.2, 2); ctx.closePath();
+    ctx.fillStyle = '#FFFFFF'; ctx.fill();
+  }),
+  takeoff: () => mapIcon(24, ctx => {
+    const TAU = Math.PI * 2;
+    ctx.beginPath(); ctx.arc(0, 0, 9.5, 0, TAU);
+    ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2.4; ctx.stroke(); ctx.fillStyle = '#5C4632'; ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(0, -0.26, 6.8, 5.1, 0, Math.PI * 1.08, Math.PI * 1.92);
+    ctx.ellipse(0, 1.78, 5.85, 4.22, 0, Math.PI * 1.9, Math.PI * 1.1, true);
+    ctx.closePath(); ctx.fillStyle = '#FFFFFF'; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-4, -1.5); ctx.lineTo(0, 4); ctx.lineTo(4, -1.5);
+    ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 4.6, 1.6, 0, TAU); ctx.fill();
+  }),
+  // la cible verte de l'appli (« atteignable ») : la carte ne calcule pas d'arrivée, l'atterrissage a sa couleur ordinaire
+  landing: () => mapIcon(24, ctx => {
+    const TAU = Math.PI * 2, color = '#00873F';
+    ctx.beginPath(); ctx.arc(0, 0, 8.5, 0, TAU);
+    ctx.fillStyle = color; ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 3; ctx.stroke(); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, 0, 8.5, 0, TAU); ctx.strokeStyle = '#000000'; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 5, 0, TAU); ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 1.9, 0, TAU); ctx.fillStyle = '#FFFFFF'; ctx.fill();
+  }),
+};
+function addMapImages(map) {
+  resolveImages(map, id => {
+    const make = MAP_ICONS[id];
+    if (make && !map.hasImage(id)) map.addImage(id, make(), { pixelRatio: MAP_ICON_PR });
+  });
+}
+
+/** fait une image quand une couche la demande : make(id) l'ajoute à la carte si elle est à lui. MapLibre 6.20 demande
+ *  l'image à setMissingStyleImageResolver avant de dessiner ; l'événement styleimagemissing ne vient qu'après, l'icône
+ *  manquait alors jusqu'au dessin suivant. Une seule fonction par carte : les pages en enregistrent plusieurs */
+function resolveImages(map, make) {
+  if (typeof map.setMissingStyleImageResolver !== 'function') { map.on('styleimagemissing', e => make(String(e.id))); return; }
+  if (!map.__imageMakers) {
+    map.__imageMakers = [];
+    map.setMissingStyleImageResolver(id => { for (const f of map.__imageMakers) f(String(id)); });
+  }
+  map.__imageMakers.push(make);
 }
 
 /** le bouton 2D / 3D de la carte ; le choix reste dans ce navigateur */

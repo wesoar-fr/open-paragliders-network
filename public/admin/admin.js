@@ -91,6 +91,7 @@ view3d.onChange = apply3d;
 map.addControl(view3d, 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 addPilotImages(map);
+addMapImages(map);
 const mapReady = new Promise(ok => map.on('load', ok));
 
 /**

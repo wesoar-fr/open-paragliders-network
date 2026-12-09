@@ -113,7 +113,8 @@ function about(contact, legal, privacy) {
     H('Ce qui est montré'),
     P('Prénom, nom, voile, position et trace du dernier vol du jour, tels que le pilote les a donnés dans son logiciel. Un pilote peut ne pas apparaître ici sans quitter le réseau (dans WS Nav : Trafic & live › Open Paragliders Network › « Visible sur la carte publique »). Le serveur garde les traces 72 h, puis les efface.'),
     P('En zoomant, les obstacles aériens apparaissent en rouge : lignes électriques en trait plein, câbles (remontées, câbles de transport, tyroliennes) en tirets, antennes et éoliennes ; touche-les pour leur nom et leur hauteur. Ils viennent d’OpenStreetMap et, en Suisse, de l’OFAC : il peut en manquer.'),
-    P('Les espaces aériens aussi : en rouge les zones réglementées, dangereuses, interdites et les restrictions de survol (parcs, réserves), en bleu les CTR, TMA et CTA, en gris les autres. Touche la carte pour les zones de cet endroit, avec leur plancher et leur plafond. Espaces aériens © openAIP (CC BY-NC 4.0), mis à jour chaque jour : ils ne remplacent pas les cartes officielles ni les NOTAM.'),
+    P('Les décollages (un rond marron et une voile blanche, avec leur altitude) et les atterrissages (une cible verte) de vol libre, comme dans l’appli WS Nav ; touche-les pour leur nom. Ils viennent d’OpenStreetMap : il peut en manquer.'),
+    P('Les espaces aériens aussi, dessinés comme dans l’appli WS Nav : une couleur par catégorie (rouge les zones réglementées, bordeaux les interdites, orange les dangereuses, vert les parcs et réserves, bleu et rose les CTR, TMA et CTA selon leur classe), en tirets les TMZ, RMZ et les zones pas actives en ce moment ; leur plancher ▼ et leur plafond ▲ le long du bord. Touche la carte pour les zones de cet endroit, avec leur plancher et leur plafond. Espaces aériens © openAIP (CC BY-NC 4.0), mis à jour chaque jour : ils ne remplacent pas les cartes officielles ni les NOTAM.'),
     H('Sécurité'),
     el('p', {}, 'Cette carte ne prévient pas les secours : en cas de danger, appelle le 112. Les pilotes qui ont signalé un besoin d’aide sont aussi sur ', link('/sos', 'la page des alertes'), '.'),
     H('Pour les développeurs'),
@@ -127,7 +128,8 @@ function about(contact, legal, privacy) {
     H('What is shown'),
     P('First name, last name, wing, position and track of the last flight of the day, as the pilot typed them in their app. A pilot can stay off this map without leaving the network (in WS Nav: Traffic & live › Open Paragliders Network › « Visible on the public map »). The server keeps tracks 72 h, then deletes them.'),
     P('Zoomed in, aerial obstacles show in red: power lines solid, cables (lifts, goods cables, zip lines) dashed, masts and wind turbines; tap one for its name and height. They come from OpenStreetMap and, in Switzerland, from the FOCA: some may be missing.'),
-    P('Airspaces too: restricted, danger and prohibited areas and overflight restrictions (parks, reserves) in red, CTR, TMA and CTA in blue, the others in grey. Tap the map for the airspaces at that spot, with their floor and ceiling. Airspaces © openAIP (CC BY-NC 4.0), updated daily: they do not replace the official charts or the NOTAMs.'),
+    P('Free-flight take-offs (a brown disc with a white wing, and their altitude) and landings (a green target), as in the WS Nav app; tap one for its name. They come from OpenStreetMap: some may be missing.'),
+    P('Airspaces too, drawn as in the WS Nav app: one colour per category (restricted red, prohibited dark red, danger orange, parks and reserves green, CTR, TMA and CTA blue or pink by their class), TMZ, RMZ and zones not active right now dashed; their floor ▼ and ceiling ▲ along the border. Tap the map for the airspaces at that spot, with their floor and ceiling. Airspaces © openAIP (CC BY-NC 4.0), updated daily: they do not replace the official charts or the NOTAMs.'),
     H('Safety'),
     el('p', {}, 'This map does not alert the rescue services: in an emergency, call 112. Pilots who asked for help are also on ', link('/sos', 'the alerts page'), '.'),
     H('Developers'),
@@ -149,6 +151,8 @@ fetch('/api/v1').then(r => r.json()).then(d => {
   if (d.airspaces === true) mapReady.then(() => new AirspaceLayer(map, { before: 'zone-fill', busy }));
   // les obstacles (obstacles.js), sous les pilotes et leurs traces
   if (typeof d.obstacles === 'string' && /^https:\/\//.test(d.obstacles)) mapReady.then(() => new ObstacleLayer(map, d.obstacles, { before: 'zone-fill', busy }));
+  // les décollages et les atterrissages (sites.js), sur les obstacles, sous les pilotes
+  if (typeof d.sites === 'string' && /^https:\/\//.test(d.sites)) mapReady.then(() => new SiteLayer(map, d.sites, { before: 'zone-fill', busy }));
 }).catch(() => { /* sans contact */ });
 $('aboutBtn').addEventListener('click', () => { $('about').hidden = false; });
 $('aboutClose').addEventListener('click', () => { $('about').hidden = true; });
@@ -163,6 +167,7 @@ view3d.onChange = on => apply3d(on);
 map.addControl(view3d, 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 addPilotImages(map);
+addMapImages(map);
 const mapReady = new Promise(ok => map.on('load', ok));
 const EMPTY = { type: 'FeatureCollection', features: [] };
 

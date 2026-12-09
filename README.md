@@ -70,6 +70,7 @@ la clé, et le mot de passe du back-office (aussi dans `data/local.txt`). Clé e
 | `PRIVACY_URL` | vide | politique de confidentialité de l'exploitant (`https://…`), liée par la barre des notifications d'un lien de suivi (ce qu'un proche accepte en les activant), par « À propos » de la carte publique et par la page des alertes ; publique dans `GET /api/v1` |
 | `LEGAL_URL` | vide | mentions légales de l'exploitant (`https://…` : qui publie les pages publiques, son hébergeur), liées par « À propos » de la carte publique et par la page des alertes ; publique dans `GET /api/v1`. En France, une carte publique qui montre des pilotes nommés les demande (LCEN, art. 1-1) |
 | `OBSTACLES_URL` | paquets de WeSoar | obstacles aériens dessinés sur la carte publique (lignes électriques, câbles, antennes, éoliennes) : l'adresse `https://…/` des paquets par carré de 1° de WS Nav (`index.json`, `45_6.json`, `ch/` pour l'OFAC) ; absent = `https://nav.wesoar.fr/obstacles/cells/`, `off` = aucun. Publique dans `GET /api/v1` (`obstacles`) |
+| `SITES_URL` | paquets de WeSoar | décollages et atterrissages de vol libre (OpenStreetMap) dessinés sur la carte publique et le lien de suivi, comme dans l'appli WS Nav : l'adresse `https://…/` des paquets par carré de 1° (`index.json`, `45_6.json`) ; absent = `https://nav.wesoar.fr/sites/cells/` (un serveur qui les sert lui-même avec `PACKS_DIR` met `https://<son adresse>/data/sites/`), `off` = aucun. Publique dans `GET /api/v1` (`sites`) |
 | `AIRSPACES_URL` | exports d'openAIP | où le serveur lit les espaces aériens de ses cartes (`fr_asp_v2.txt`… par pays, OpenAIR v2) ; absent = `https://storage.openaip.net/openaip-system-exports/`, `off` = aucun. Seul le serveur s'y connecte (rien à ajouter à la CSP des pages). `GET /api/v1` dit `airspaces: true` quand ils sont servis |
 | `VAPID_SUBJECT` | `CONTACT` | qui joindre pour les services de notification (`mailto:…` ou `https://…`) ; sans lui ni `CONTACT` : l'adresse du serveur |
 
@@ -123,8 +124,8 @@ src/lt24.ts      LiveTrack24
 public/live/     carte publique du jour (servie à /)
 public/admin/    carte du back-office
 public/lib/      partagé : basemap.js (fond et relief), air3d.js (pilotes en l'air en 3D), xc.js (distances, triangles,
-                 points XContest / CFD), flights.js (découpage en vols), obstacles.js et airspaces.js (obstacles et espaces
-                 aériens), ground.js (hauteur du sol sous un pilote) ; xc.js et flights.js servent aussi au serveur
+                 points XContest / CFD), flights.js (découpage en vols), obstacles.js, sites.js et airspaces.js (obstacles,
+                 décollages et atterrissages, espaces aériens), ground.js (hauteur du sol sous un pilote) ; xc.js et flights.js servent aussi au serveur
 public/track/    page d'un lien de suivi
 public/sos/      page publique des SOS
 public/docs/     doc des développeurs, servie à /docs/
@@ -140,8 +141,8 @@ l'héberger et le redistribuer, en gardant la mention de copyright et le texte d
 développeurs et son exemple (`public/docs/`) sont sous la même licence.
 
 MapLibre GL JS, servi depuis `public/vendor/maplibre-gl-6.14.0/`, reste sous sa licence BSD à 3 clauses (`LICENSE.txt`
-du même dossier). Les fonds de carte viennent d'OpenFreeMap (© OpenMapTiles, données © contributeurs OpenStreetMap,
-ODbL) et le relief de Mapterhorn (données ouvertes de chaque pays, Copernicus GLO-30 ailleurs) : leurs mentions sont affichées sur chaque carte. Les obstacles de la carte publique viennent
+du même dossier). Le fond de carte est celui de l'appli WS Nav, servi par nav.wesoar.fr/maps (tuiles Protomaps, données © contributeurs
+OpenStreetMap, ODbL) et le relief de Mapterhorn (données ouvertes de chaque pays, Copernicus GLO-30 ailleurs) : leurs mentions sont affichées sur chaque carte. Les obstacles, décollages et atterrissages des cartes viennent
 d'OpenStreetMap (ODbL) et, en Suisse, de l'OFAC (données ouvertes, source citée sur la carte). Les espaces aériens
 viennent d'openAIP (© openAIP / Garrecht Avionik GmbH, CC BY-NC 4.0, montrés gratuitement avec leur accord écrit) :
 « Espaces aériens © openAIP (CC BY-NC 4.0) » est affiché sur chaque carte qui les montre, et ils ne doivent jamais

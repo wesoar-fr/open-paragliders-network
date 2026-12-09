@@ -57,6 +57,8 @@ export interface Config {
   legalUrl: string;
   /** les paquets d'obstacles aériens par carré de 1° (ceux de l'appli WS Nav), dessinés sur la carte publique ; vide = pas d'obstacles */
   obstaclesUrl: string;
+  /** les paquets de décollages et d'atterrissages de vol libre par carré de 1° (ceux de l'appli WS Nav), dessinés sur la carte publique et le lien de suivi ; vide = aucun */
+  sitesUrl: string;
   /** les fichiers OpenAIR par pays d'openAIP, que le serveur lit pour les espaces aériens de ses cartes ; vide = aucun */
   airspacesUrl: string;
   /** les données servies sous /data/ (appdata.ts) : paquets d'obstacles, copie d'openAIP, relais NOTAM et ZSM ; null = aucune */
@@ -65,6 +67,9 @@ export interface Config {
 
 /** les paquets d'obstacles de WeSoar : OpenStreetMap du monde entier et l'OFAC en Suisse, refaits chaque semaine, CORS ouvert */
 export const OBSTACLES_URL = 'https://nav.wesoar.fr/obstacles/cells/';
+/** les paquets de décollages et d'atterrissages de WeSoar (OpenStreetMap), ceux de l'appli WS Nav, refaits chaque semaine,
+ *  CORS ouvert ; un serveur qui les sert lui-même sous /data/sites/ (PACKS_DIR) le dit par SITES_URL */
+export const SITES_URL = 'https://nav.wesoar.fr/sites/cells/';
 /** les exports par pays d'openAIP (fr_asp_v2.txt…), refaits chaque jour ; CC BY-NC 4.0 */
 export const AIRSPACES_URL = 'https://storage.openaip.net/openaip-system-exports/';
 
@@ -118,6 +123,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     privacyUrl: /^https:\/\/\S+$/.test(env.PRIVACY_URL ?? '') ? env.PRIVACY_URL! : '',
     legalUrl: /^https:\/\/\S+$/.test(env.LEGAL_URL ?? '') ? env.LEGAL_URL! : '',
     obstaclesUrl: obstaclesOf(env.OBSTACLES_URL),
+    sitesUrl: obstaclesOf(env.SITES_URL, SITES_URL),
     airspacesUrl: obstaclesOf(env.AIRSPACES_URL, AIRSPACES_URL),
     appData: appDataOf(env),
   };
@@ -140,7 +146,7 @@ function appDataOf(env: NodeJS.ProcessEnv): AppDataConfig | null {
   return c.packsDir || c.airspace || c.notamKeys.length || (c.zsmSource && c.zsmKeys.length) ? c : null;
 }
 
-/** OBSTACLES_URL, AIRSPACES_URL : absent = l'adresse par défaut ; « off » (ou toute valeur qui n'est pas une adresse https) = aucun */
+/** OBSTACLES_URL, SITES_URL, AIRSPACES_URL : absent = l'adresse par défaut ; « off » (ou toute valeur qui n'est pas une adresse https) = aucun */
 function obstaclesOf(v: string | undefined, def = OBSTACLES_URL): string {
   if (v === undefined || v.trim() === '') return def;
   const u = v.trim();

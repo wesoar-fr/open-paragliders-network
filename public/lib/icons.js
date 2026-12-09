@@ -100,11 +100,11 @@ function pilotIconId(kind, type, color, sel) { return ['pilot', kind, shapeOf(ki
 
 /** les images des pilotes, faites à la demande quand une couche en réclame une (« pilot|… ») */
 function addPilotImages(map) {
-  map.on('styleimagemissing', e => {
-    const [pre, kind, shape, color, sel] = String(e.id).split('|');
-    if (pre !== 'pilot' || map.hasImage(e.id)) return;
+  resolveImages(map, id => {
+    const [pre, kind, shape, color, sel] = id.split('|');
+    if (pre !== 'pilot' || map.hasImage(id)) return;
     const c = pilotIcon(kind, kind === 'air' ? shape : undefined, color, sel === '1');
-    map.addImage(e.id, c.getContext('2d').getImageData(0, 0, c.width, c.height), { pixelRatio: ICON_PR });
+    map.addImage(id, c.getContext('2d').getImageData(0, 0, c.width, c.height), { pixelRatio: ICON_PR });
   });
 }
 

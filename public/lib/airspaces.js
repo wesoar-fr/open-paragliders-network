@@ -1,11 +1,35 @@
 // Les espaces aériens sur les cartes du serveur (carte publique, lien de suivi) : les zones d'openAIP que le serveur lit
-// pour elles (GET /api/v1/airspaces?bbox=), à partir du zoom MIN_Z. Un contour fin et un fond léger selon la zone :
-// rouge pour les zones réglementées, dangereuses et interdites, bleu pour celles des aérodromes et du contrôle (CTR, TMA,
-// CTA), gris pour les autres ; leur nom le long du contour à partir du zoom LABEL_Z. Sous les obstacles, les pilotes et
-// leurs traces. Un clic sur la carte (ni sur un pilote ni sur un obstacle) donne les zones de cet endroit et leurs
+// pour elles (GET /api/v1/airspaces?bbox=), à partir du zoom MIN_Z. Dessinées comme dans l'appli WS Nav (src/map/layers.ts,
+// src/nav/airspace/categories.ts : changer les deux ensemble) : la couleur de leur catégorie (classe A à G, CTR, R, P,
+// dangereuse, parcs, secteurs vol libre…), un fond léger, une bande à l'intérieur du bord, le bord net sur un liseré blanc,
+// en tirets pour les TMZ, RMZ, secteurs vol libre et les zones pas actives en ce moment ; plus marquées quand elles
+// partent du sol (l'appli marque celles à l'altitude du pilote) ; leur nom et leurs limites (▼ plancher – ▲ plafond) le
+// long du bord à partir du zoom LABEL_Z. Sous les obstacles, les pilotes et leurs traces. Un clic sur la carte (ni sur un pilote ni sur un obstacle) donne les zones de cet endroit et leurs
 // limites, en texte (jamais en HTML). Données © openAIP (CC BY-NC 4.0).
 
-const COLOR = { r: '#D0202E', c: '#1F5FD6', o: '#6B7280' };
+/** les catégories de l'appli et leur couleur (categories.ts CATEGORIES) */
+const CAT_COLOR = {
+  A: '#A61E4D', B: '#C2255C', C: '#D6336C', D: '#2F6FED', E: '#4DABF7', F: '#91A7FF', G: '#ADB5BD', ATZ: '#F06595',
+  TMZ: '#495057', RMZ: '#6C757D', R: '#C8102E', P: '#7A0010', PARK: '#5C940D', Q: '#E8590C', GSEC: '#2B8A3E', ASRA: '#7048E8', OTHER: '#868E96',
+};
+/** le type d'une zone comme l'appli le lit (openair.ts) : les noms longs d'openAIP ramenés aux siens ; en OpenAIR classique
+ *  (sans AY) le type est dans la classe (« AC R », « AC CTR ») ou dans le nom */
+const AY_ALIAS = { RESTRICTED: 'R', DANGER: 'Q', PROHIBITED: 'P', GP: 'P', OFR: 'PARK', TFR: 'R', ALERT: 'Q', WARNING: 'Q', MTA: 'ASRA',
+  ATZ: 'CTR', MATZ: 'CTR', HTZ: 'CTR', TIZ: 'RMZ', TIA: 'RMZ', LTA: '', FIS: '', NONE: '', PROTECT: 'PARK' };
+const AC_TYPE = { R: 'R', RESTRICTED: 'R', Q: 'Q', DANGER: 'Q', P: 'P', PROHIBITED: 'P', GP: 'P', ZSM: 'PARK',
+  CTR: 'CTR', TMA: 'TMA', CTA: 'CTA', TMZ: 'TMZ', RMZ: 'RMZ', W: 'W', GSEC: 'GSEC', TSA: 'TSA', TRA: 'TRA' };
+function categoryOf(cls, rawType, name) {
+  cls = String(cls ?? '').toUpperCase();
+  const type = rawType ? (AY_ALIAS[rawType] ?? rawType)
+    : AC_TYPE[cls] ?? (/^[A-D]$/.test(cls) ? /\b(CTR|TMA|CTA|FIR|UIR)\b/.exec(String(name ?? '').toUpperCase())?.[1] ?? '' : '');
+  if (type === 'TMZ' || type === 'RMZ' || type === 'R' || type === 'P' || type === 'PARK') return type;
+  if (type === 'Q' || type === 'D') return 'Q';
+  if (type === 'GSEC' || type === 'W' || cls === 'W') return 'GSEC';
+  if (type === 'ASRA' || type === 'TSA' || type === 'TRA') return 'ASRA';
+  if (/^(FIR|UIR)$/.test(type)) return 'OTHER';
+  if (/^[A-G]$/.test(cls)) return type === 'CTR' && (cls === 'F' || cls === 'G') ? 'ATZ' : cls;
+  return /^(CTR|TMA|CTA)$/.test(type) ? 'D' : 'OTHER';
+}
 const fr = /^fr/i.test(navigator.language);
 const T = fr
   ? { cls: 'Classe {c}', gnd: 'Sol', unl: 'Illimité', agl: 'sol', notam: 'Activée par NOTAM', act: 'Active {a} → {b}', none: 'Aucun espace aérien ici', more: '… et {n} autres',
@@ -18,8 +42,8 @@ const LIST_MAX = 12;
 export class AirspaceLayer {
   /** zoom à partir duquel les zones sont demandées et dessinées, puis leurs noms */
   static MIN_Z = 8;
-  static LABEL_Z = 10;
-  static LAYERS = ['asp-fill', 'asp-line', 'asp-label'];
+  static LABEL_Z = 9;
+  static LAYERS = ['asp-fill', 'asp-band', 'asp-casing', 'asp-line', 'asp-line-dash', 'asp-label'];
   /** la vue demandée : bornée autour du centre (une vue 3D inclinée va jusqu'à l'horizon), arrondie aux degrés entiers ;
    *  le serveur ne sert pas plus de 8° de côté */
   static HALF_LAT = 3;
@@ -63,8 +87,27 @@ export class AirspaceLayer {
       const fc = await r.json();
       if (seq !== this.seq) return;
       this.have = b;
-      this.map.getSource('airspaces')?.setData(fc);
+      this.map.getSource('airspaces')?.setData(AirspaceLayer.dress(fc));
     } catch { /* réseau coupé : redemandé au prochain déplacement */ }
+  }
+
+  /** à chaque zone ce que l'appli dessine : sa couleur, tirets, pas active en ce moment, partie du sol, son texte ;
+   *  les grandes d'abord, les petites dessinées dessus */
+  static dress(fc) {
+    const now = Date.now() / 1000;
+    const feats = (fc?.features ?? []).filter(f => f?.geometry && f.properties);
+    const area = f => { const c = f.geometry.coordinates?.[0] ?? []; let w = 180, e = -180, s = 90, n = -90; for (const [x, y] of c) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); } return (e - w) * (n - s); };
+    for (const f of feats) {
+      const P = f.properties, cat = categoryOf(P.cls, P.type, P.name);
+      const windows = String(P.act ?? '').split(',').filter(Boolean).map(x => x.split('/').map(Number));
+      const off = P.notam === true || (windows.length > 0 && !windows.some(([a, b]) => a <= now && now < b));
+      P.color = CAT_COLOR[cat] ?? CAT_COLOR.OTHER;
+      P.dashed = cat === 'TMZ' || cat === 'RMZ' || cat === 'GSEC' || off;
+      P.ign = off;
+      P.low = P.lowerRef === 'GND' || P.lowerRef === 'AGL' || (P.lowerM !== null && P.lowerM !== undefined && Number(P.lowerM) <= 0);
+      P.label = `${P.name}  ▼ ${limit(P.lower, P.lowerM, P.lowerRef)} – ▲ ${limit(P.upper, P.upperM, P.upperRef)}${P.notam === true ? (fr ? '  (activation par NOTAM)' : '  (activated by NOTAM)') : off ? (fr ? '  (inactive)' : '  (inactive)') : ''}`;
+    }
+    return { type: 'FeatureCollection', features: feats.sort((a, b) => area(b) - area(a)) };
   }
 
   addLayers(before) {
@@ -73,17 +116,27 @@ export class AirspaceLayer {
       type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3,
       attribution: fr ? 'Espaces aériens © <a href="https://www.openaip.net">openAIP</a> (CC BY-NC 4.0)' : 'Airspaces © <a href="https://www.openaip.net">openAIP</a> (CC BY-NC 4.0)',
     });
-    const color = ['match', ['get', 'kind'], 'r', COLOR.r, 'c', COLOR.c, COLOR.o];
     const at = before && m.getLayer(before) ? before : undefined;
-    const z = AirspaceLayer.MIN_Z;
-    m.addLayer({ id: 'asp-fill', type: 'fill', source: 'airspaces', minzoom: z, paint: { 'fill-color': color, 'fill-opacity': ['match', ['get', 'kind'], 'o', 0.05, 0.08] } }, at);
-    m.addLayer({ id: 'asp-line', type: 'line', source: 'airspaces', minzoom: z, layout: { 'line-join': 'round' },
-      paint: { 'line-color': color, 'line-opacity': 0.85, 'line-width': ['interpolate', ['linear'], ['zoom'], z, 0.8, 13, 1.6] } }, at);
-    m.addLayer({
-      id: 'asp-label', type: 'symbol', source: 'airspaces', minzoom: AirspaceLayer.LABEL_Z,
-      layout: { 'symbol-placement': 'line', 'symbol-spacing': 400, 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 10.5, 'text-offset': [0, 0.7], 'text-max-angle': 30 },
-      paint: { 'text-color': color, 'text-halo-color': 'rgba(255,255,255,0.9)', 'text-halo-width': 1.3 },
-    }, at);
+    const z = AirspaceLayer.MIN_Z, add = l => m.addLayer({ source: 'airspaces', minzoom: z, ...l }, at);
+    const is = p => ['==', ['get', p], true];
+    const ign = is('ign'), low = is('low'), color = ['get', 'color'];
+    // pâle dézoomé : 40 % au zoom 9, entier au zoom de vol (le bord et le texte non)
+    const fade = v => ['interpolate', ['linear'], ['zoom'], 9, ['*', 0.4, v], FLY_ZOOM, v];
+    add({ id: 'asp-fill', type: 'fill', paint: { 'fill-color': color, 'fill-opacity': fade(['case', ign, 0.015, low, 0.08, 0.03]) } });
+    // la bande à l'intérieur du bord : on voit d'un coup d'œil de quel côté est la zone
+    add({ id: 'asp-band', type: 'line', layout: { 'line-join': 'round' }, paint: { 'line-color': color,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 7, 3, 10, 8, 13, 16], 'line-offset': ['interpolate', ['linear'], ['zoom'], 7, 1.5, 10, 4, 13, 8],
+      'line-opacity': fade(['case', ign, 0.05, low, 0.32, 0.13]) } });
+    const width = ['case', low, 2, 1.3], opacity = ['case', ign, 0.35, low, 1, 0.6];
+    // le liseré blanc sous le bord : là où deux zones se touchent, la ligne qui les sépare reste lisible
+    add({ id: 'asp-casing', type: 'line', layout: { 'line-join': 'round' }, paint: { 'line-color': '#FFFFFF', 'line-width': ['+', width, 2.5], 'line-opacity': ['*', opacity, 0.85] } });
+    add({ id: 'asp-line', type: 'line', filter: ['!', is('dashed')], paint: { 'line-color': color, 'line-width': width, 'line-opacity': opacity } });
+    add({ id: 'asp-line-dash', type: 'line', filter: is('dashed'), paint: { 'line-color': color, 'line-width': width, 'line-opacity': opacity, 'line-dasharray': [3, 2] } });
+    add({
+      id: 'asp-label', type: 'symbol', minzoom: AirspaceLayer.LABEL_Z,
+      layout: { 'symbol-placement': 'line', 'symbol-spacing': 420, 'text-field': ['get', 'label'], 'text-font': FONT_B, 'text-size': MARK_TEXT, 'text-offset': [0, 1.2], 'text-max-angle': 30 },
+      paint: { 'text-color': color, 'text-halo-color': '#FFFFFF', 'text-halo-width': 2, 'text-opacity': ['case', ign, 0.45, low, 1, 0.75] },
+    });
   }
 
   // ── fiche au clic ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -91,6 +144,8 @@ export class AirspaceLayer {
   click(e) {
     const m = this.map, p = e.point, r = 6;
     if (m.getZoom() < AirspaceLayer.MIN_Z || this.busy(p)) return;
+    // un décollage ou un atterrissage sous le doigt a sa propre fiche (sites.js)
+    if (typeof SiteLayer === 'function' && SiteLayer.under(m, p).length) return;
     // un obstacle sous le doigt a sa propre fiche (obstacles.js)
     const ob = typeof ObstacleLayer === 'function' ? ObstacleLayer.LAYERS.filter(id => m.getLayer(id)) : [];
     if (ob.length && m.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers: ob }).length) return;
@@ -110,7 +165,7 @@ export class AirspaceLayer {
       const d = document.createElement('div');
       const b = document.createElement('strong');
       b.textContent = z.name;
-      b.style.color = COLOR[z.kind] ?? COLOR.o;
+      b.style.color = z.color;
       const what = [T.types[z.type] ?? z.type, /^[A-G]$/.test(z.cls) ? T.cls.replace('{c}', z.cls) : ''].filter(Boolean).join(' · ');
       d.append(b);
       if (what) d.append(document.createElement('br'), what);

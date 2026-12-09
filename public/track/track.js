@@ -23,6 +23,7 @@ $('lFlights').textContent = T.flights;
 
 const map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [6.1, 45.9], zoom: 5, maxPitch: MAX_PITCH, pixelRatio: PIXEL_RATIO, attributionControl: { compact: true } });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+addMapImages(map);
 const view3d = new View3d(), air3d = new Air3d();
 view3d.onChange = on => { air3d.setOn(!!on); draw(); };
 map.addControl(view3d, 'top-right');
@@ -181,10 +182,11 @@ function onPilot(p) {
 }
 
 map.on('load', () => {
-  // les espaces aériens (airspaces.js) puis les obstacles (obstacles.js) comme sur la carte publique, sous la trace et le pilote
+  // les espaces aériens (airspaces.js), les obstacles (obstacles.js) puis les décollages et atterrissages (sites.js) comme sur la carte publique, sous la trace et le pilote
   fetch('/api/v1').then(r => r.json()).then(d => {
     if (d.airspaces === true) new AirspaceLayer(map, { before: 'track-case', busy: onPilot });
     if (typeof d.obstacles === 'string' && /^https:\/\//.test(d.obstacles)) new ObstacleLayer(map, d.obstacles, { before: 'track-case', busy: onPilot });
+    if (typeof d.sites === 'string' && /^https:\/\//.test(d.sites)) new SiteLayer(map, d.sites, { before: 'track-case', busy: onPilot });
   }).catch(() => { /* sans obstacles */ });
   map.addSource('track', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'track-case', type: 'line', source: 'track', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['+', ['get', 'w'], 3], 'line-opacity': 0.7 } });

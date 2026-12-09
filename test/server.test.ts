@@ -2,7 +2,7 @@ import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 import { WebSocket } from 'ws';
-import { loadConfig, OBSTACLES_URL } from '../src/config.ts';
+import { loadConfig, OBSTACLES_URL, SITES_URL } from '../src/config.ts';
 import { cspOf } from '../src/http.ts';
 import { start, type Running } from '../src/server.ts';
 
@@ -228,6 +228,18 @@ test('obstacles de la carte publique : ceux de WeSoar par défaut, une autre adr
   assert.equal(loadConfig({ OBSTACLES_URL: 'http://example.org/cells/' }).obstaclesUrl, '');
   assert.match(cspOf('https://example.org/cells/'), /connect-src [^;]* https:\/\/example\.org;/, 'les pages peuvent lire les paquets');
   assert.doesNotMatch(cspOf(''), /example/);
+  // le fond de carte de l'appli (tuiles et polices de nav.wesoar.fr) ; OpenFreeMap n'y est plus
+  assert.match(cspOf(''), /connect-src [^;]*https:\/\/nav\.wesoar\.fr[ ;]/);
+  assert.doesNotMatch(cspOf(''), /openfreemap/);
+});
+
+test('décollages et atterrissages des cartes : ceux de WeSoar par défaut, une autre adresse https, ou aucun', () => {
+  assert.equal(loadConfig({}).sitesUrl, SITES_URL);
+  assert.equal(loadConfig({ SITES_URL: 'https://example.net/sites' }).sitesUrl, 'https://example.net/sites/');
+  assert.equal(loadConfig({ SITES_URL: 'off' }).sitesUrl, '');
+  const csp = cspOf('https://example.org/cells/', 'https://example.net/sites/');
+  assert.match(csp, /connect-src [^;]* https:\/\/example\.org https:\/\/example\.net;/, 'les pages peuvent lire les deux');
+  assert.equal(cspOf(OBSTACLES_URL, SITES_URL).match(/nav\.wesoar\.fr/g)?.length, 1, 'une même origine une fois (celle du fond de carte aussi)');
 });
 
 test('HTTP : envoi, doublons, direct, suite avec since, GeoJSON, trace', async () => {

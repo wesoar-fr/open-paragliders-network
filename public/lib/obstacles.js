@@ -1,4 +1,4 @@
-// Les obstacles aériens sur la carte publique : lignes électriques, câbles (remontées, câbles de transport, tyroliennes),
+// Les obstacles aériens sur la carte publique et le lien de suivi : lignes électriques, câbles (remontées, câbles de transport, tyroliennes),
 // antennes et éoliennes, mis en évidence en rouge vif sur un liseré blanc, dans un halo rouge. Ce sont les paquets de
 // l'appli WS Nav : OpenStreetMap par carré de 1°, refaits chaque semaine depuis Geofabrik, plus ceux de l'OFAC en Suisse
 // (dossier ch/), à l'adresse OBSTACLES_URL du serveur (GET /api/v1 : obstacles). Lus à partir du zoom MIN_Z, pour les
@@ -198,7 +198,8 @@ class ObstacleLayer {
   // ── fiche au clic ──────────────────────────────────────────────────────────────────────────────────────────────
 
   click(e) {
-    if (this.busy(e.point)) return;
+    // un décollage ou un atterrissage sous le doigt a sa propre fiche (sites.js)
+    if (this.busy(e.point) || (typeof SiteLayer === "function" && SiteLayer.under(this.map, e.point).length)) return;
     const p = e.point, r = 6;
     const layers = ObstacleLayer.LAYERS.filter(id => this.map.getLayer(id));
     const f = this.map.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers })[0];
