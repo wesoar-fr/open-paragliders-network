@@ -5,18 +5,19 @@
 
 import { pilotKind, splitFlights } from '/lib/flights.js';
 import { scoreFlight } from '/lib/xc.js';
+import { heightAboveGround } from '/lib/ground.js';
 
 const fr = /^fr/i.test(navigator.language);
 const T = fr
-  ? { title: 'Suivi en direct', alt: 'Altitude', spd: 'Vitesse', vz: 'Vario', km: 'Distance', maps: 'Ouvrir dans une carte', now: 'en direct', ago: 'dernière position il y a {t}', none: 'Aucune position gardée par le serveur', gone: 'Ce lien de suivi n’est plus valable', goneHint: 'Le pilote l’a remplacé : demande-lui le nouveau.', down: 'Réseau coupé, nouvel essai…', ok: 'Posé OK à {h}', sos: 'POSÉ PAS OK à {h} : besoin d’aide', flights: 'Vols', flight: 'vol de {d}', fai: 'FAI {k} s’il boucle', ground: 'au sol', air: 'en vol', foot: 'au sol', car: 'en voiture' }
-  : { title: 'Live tracking', alt: 'Altitude', spd: 'Speed', vz: 'Vario', km: 'Distance', maps: 'Open in a map', now: 'live', ago: 'last position {t} ago', none: 'No position kept by the server', gone: 'This tracking link is no longer valid', goneHint: 'The pilot replaced it: ask them for the new one.', down: 'Network down, trying again…', ok: 'Landed OK at {h}', sos: 'LANDED, NEEDS HELP at {h}', flights: 'Flights', flight: '{d} flight', fai: 'FAI {k} if closed', ground: 'on the ground', air: 'flying', foot: 'on the ground', car: 'driving' };
+  ? { title: 'Suivi en direct', alt: 'Altitude', agl: 'Hauteur sol', spd: 'Vitesse', vz: 'Vario', km: 'Distance', maps: 'Ouvrir dans une carte', now: 'en direct', ago: 'dernière position il y a {t}', none: 'Aucune position gardée par le serveur', gone: 'Ce lien de suivi n’est plus valable', goneHint: 'Le pilote l’a remplacé : demande-lui le nouveau.', down: 'Réseau coupé, nouvel essai…', ok: 'Posé OK à {h}', sos: 'POSÉ PAS OK à {h} : besoin d’aide', flights: 'Vols', flight: 'vol de {d}', fai: 'FAI {k} s’il boucle', ground: 'au sol', air: 'en vol', foot: 'au sol', car: 'en voiture' }
+  : { title: 'Live tracking', alt: 'Altitude', agl: 'Above ground', spd: 'Speed', vz: 'Vario', km: 'Distance', maps: 'Open in a map', now: 'live', ago: 'last position {t} ago', none: 'No position kept by the server', gone: 'This tracking link is no longer valid', goneHint: 'The pilot replaced it: ask them for the new one.', down: 'Network down, trying again…', ok: 'Landed OK at {h}', sos: 'LANDED, NEEDS HELP at {h}', flights: 'Flights', flight: '{d} flight', fai: 'FAI {k} if closed', ground: 'on the ground', air: 'flying', foot: 'on the ground', car: 'driving' };
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); for (const k of kids) if (k != null) e.append(k); return e; };
 const api = '/api/v1/shared/' + encodeURIComponent(location.pathname.split('/').filter(Boolean).pop() ?? '');
 const FRESH_S = 60, FULL_EVERY = 300000;
 const SEL = '#0047ff', OTHER = '#7b8db8';
 
-$('lAlt').textContent = T.alt; $('lSpd').textContent = T.spd; $('lVz').textContent = T.vz; $('lKm').textContent = T.km; $('maps').textContent = T.maps;
+$('lAlt').textContent = T.alt; $('lAgl').textContent = T.agl; $('lSpd').textContent = T.spd; $('lVz').textContent = T.vz; $('lKm').textContent = T.km; $('maps').textContent = T.maps;
 $('lFlights').textContent = T.flights;
 
 const map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [6.1, 45.9], zoom: 5, maxPitch: MAX_PITCH, pixelRatio: PIXEL_RATIO, attributionControl: { compact: true } });
@@ -72,6 +73,10 @@ function draw() {
   const kind = pilotKind(pts, !!flights.length && flights[flights.length - 1].i1 === pts.length - 1);
   $('state').textContent = `${age < FRESH_S ? T.now : T.ago.replace('{t}', span(age))} · ${T[kind]}`;
   $('alt').textContent = fig(last[3], 0, 'm');
+  // sa hauteur au-dessus du relief de la carte (ground.js) ; rien tant qu'elle n'est pas connue
+  const agl = heightAboveGround(last[3], last[1], last[2], () => { if (pts[pts.length - 1] === last) draw(); });
+  $('aglBox').hidden = agl === null;
+  $('agl').textContent = agl === null ? '' : fig(agl, 0, 'm');
   $('spd').textContent = fig(last[4] === null ? null : last[4] * 3.6, 0, 'km/h');
   $('vz').textContent = fig(last[6], 1, 'm/s');
   const f = flights[sel], s = f && scoreOf(f, sel);

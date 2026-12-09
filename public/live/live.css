@@ -53,7 +53,8 @@ label > select { margin-top: 2px; color: var(--fg); }
 #detail .state { margin: 6px 0; font-weight: 600; }
 #detail .state.sos { padding: 6px 8px; border-radius: 6px; color: #fff; background: var(--sos); }
 #detail .state.ok { padding: 6px 8px; border-radius: 6px; color: #fff; background: var(--ok); }
-#detail .figs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 8px 0; }
+#detail .figs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; margin: 8px 0; }
+#detail .maps { display: inline-block; margin: 0 0 8px; color: var(--accent); font-size: 13px; }
 #detail .figs b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
 #detail .figs span { color: var(--muted); font-size: 11px; }
 #detail dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 10px 0; }

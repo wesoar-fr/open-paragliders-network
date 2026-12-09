@@ -12,7 +12,7 @@ p:empty { display: none; }
 #flag { margin: 6px 0 2px; padding: 6px 8px; border-radius: 6px; font-weight: 700; color: #fff; background: #1a7f3c; }
 #flag.sos { background: #c8102e; }
 [hidden] { display: none !important; }
-dl { display: flex; gap: 18px; margin: 8px 0 0; }
+dl { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0 0; }
 dt { color: var(--soft); font-size: .75rem; }
 dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
 #maps { display: inline-block; margin-top: 8px; color: var(--line); font-size: .9rem; }

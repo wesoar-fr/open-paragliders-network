@@ -4,6 +4,7 @@
 // Les noms viennent des pilotes : toujours en texte (textContent, canvas), jamais en HTML.
 
 import { LEAGUES, circle, closingZone, leagueScore, scoreFlight } from '/lib/xc.js';
+import { heightAboveGround } from '/lib/ground.js';
 
 const fr = /^fr/i.test(navigator.language);
 const T = fr ? {
@@ -13,7 +14,7 @@ const T = fr ? {
   count: '{n} pilotes aujourd’hui · {f} en vol', none: 'Personne n’a encore volé aujourd’hui.', noMatch: 'Aucun pilote ne correspond.',
   flying: 'En vol', landed: 'Posé il y a {t}', lost: 'Dernière position il y a {t}', seen: 'Dernière position à {h}, il y a {t}', ground: 'Au sol, pas encore décollé', car: 'en voiture',
   ok: 'POSÉ OK à {h}', sos: 'POSÉ PAS OK à {h} : besoin d’aide', sosShort: 'POSÉ PAS OK',
-  alt: 'Altitude', vz: 'Vario', spd: 'Vitesse', dur: 'Vol', free: 'Distance libre', closedFai: 'Triangle FAI', closedFlat: 'Triangle plat', total: 'Points {r}',
+  alt: 'Altitude', agl: 'Hauteur sol', maps: 'Ouvrir dans une carte', vz: 'Vario', spd: 'Vitesse', dur: 'Vol', free: 'Distance libre', closedFai: 'Triangle FAI', closedFlat: 'Triangle plat', total: 'Points {r}',
   openFaiIf: 'FAI s’il boucle', openFlatIf: 'Plat s’il boucle', openFai: 'Triangle FAI', openFlat: 'Triangle plat', target: 'Triangle visé',
   close: 'Pour boucler le {P} :', togo: '×{k} ({g}) : encore {d}', closed: '×{k} ({g}) : bouclé', pts: 'pts', noTri: 'Pas encore de triangle.', loading: 'Trace en cours de chargement…',
   center: 'Centrer', follow: 'Suivre', unfollow: 'Ne plus suivre', pilot: 'Pilote {n}', fold: 'Replier la liste', unfold: 'Déplier la liste', back: 'Pilotes', backTip: 'Retour à la liste des pilotes',
@@ -25,7 +26,7 @@ const T = fr ? {
   count: '{n} pilots today · {f} flying', none: 'Nobody has flown today yet.', noMatch: 'No pilot matches.',
   flying: 'Flying', landed: 'Landed {t} ago', lost: 'Last position {t} ago', seen: 'Last position at {h}, {t} ago', ground: 'On the ground, not taken off yet', car: 'driving',
   ok: 'LANDED OK at {h}', sos: 'LANDED, NEEDS HELP at {h}', sosShort: 'NEEDS HELP',
-  alt: 'Altitude', vz: 'Vario', spd: 'Speed', dur: 'Flight', free: 'Free distance', closedFai: 'FAI triangle', closedFlat: 'Flat triangle', total: '{r} points',
+  alt: 'Altitude', agl: 'Above ground', maps: 'Open in a map', vz: 'Vario', spd: 'Speed', dur: 'Flight', free: 'Free distance', closedFai: 'FAI triangle', closedFlat: 'Flat triangle', total: '{r} points',
   openFaiIf: 'FAI if closed', openFlatIf: 'Flat if closed', openFai: 'FAI triangle', openFlat: 'Flat triangle', target: 'Target triangle',
   close: 'To close the {P}:', togo: '×{k} ({g}): {d} to go', closed: '×{k} ({g}): closed', pts: 'pts', noTri: 'No triangle yet.', loading: 'Loading the track…',
   center: 'Center', follow: 'Follow', unfollow: 'Stop following', pilot: 'Pilot {n}', fold: 'Fold the list', unfold: 'Unfold the list', back: 'Pilots', backTip: 'Back to the pilot list',
@@ -450,11 +451,16 @@ function renderDetail() {
   }
   const fig = (v, k) => el('div', {}, el('b', { textContent: v }), el('span', { textContent: k }));
   const fp = flightPts(s), dur = fp.length > 1 ? fp[fp.length - 1][0] - fp[0][0] : 0;
+  // sa hauteur au-dessus du relief de la carte (ground.js) ; rien tant qu'elle n'est pas connue
+  const agl = heightAboveGround(last[3], last[1], last[2], () => { if (state.sel === s) renderDetail(); });
   kids.push(el('div', { className: 'figs' },
     fig(last[3] != null ? `${last[3]} m` : '—', T.alt),
+    agl !== null && fig(`${agl} m`, T.agl),
     fig(last[6] != null ? `${last[6] > 0 ? '+' : ''}${num(last[6])}` : '—', T.vz),
     fig(last[4] != null ? `${Math.round(last[4] * 3.6)}` : '—', `${T.spd} km/h`),
     fig(dur ? span(dur) : '—', T.dur)));
+  // sa dernière position dans Google Maps (ou l'appli de cartes du téléphone), comme sur le lien de suivi
+  kids.push(el('a', { className: 'maps', href: `https://www.google.com/maps/search/?api=1&query=${last[1]},${last[2]}`, target: '_blank', rel: 'noopener noreferrer', textContent: T.maps }));
   const sc = s.score;
   if (!s.pts) kids.push(el('p', { className: 'muted', textContent: T.loading }));
   else if (sc) {
