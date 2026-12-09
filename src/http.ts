@@ -8,6 +8,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Airspaces, MAX_SPAN } from './airspaces.ts';
+import { AppData } from './appdata.ts';
 import { AppError } from './apps.ts';
 import { parseArea, wire, wireGnd, type BBox, type Fix } from './fix.ts';
 import { handleLt24 } from './lt24.ts';
@@ -58,9 +59,12 @@ export class Api {
   private csp: string;
   /** les espaces aériens des cartes (openAIP), lus par le serveur ; null : AIRSPACES_URL=off */
   airspaces: Airspaces | null;
+  /** les données de /data/ (paquets, openAIP, NOTAM, ZSM) ; null : non réglées */
+  readonly appData: AppData | null;
   constructor(svc: Service) {
     this.svc = svc; this.rate = new RateLimiter(svc.cfg.rateHttp); this.csp = cspOf(svc.cfg.obstaclesUrl);
     this.airspaces = svc.cfg.airspacesUrl ? new Airspaces(join(svc.cfg.dataDir, 'airspaces'), svc.cfg.airspacesUrl) : null;
+    this.appData = svc.cfg.appData ? new AppData(svc.cfg.appData) : null;
   }
 
   /** nom du logiciel si la clé est bonne ; '' quand le serveur est ouvert (aucune clé réglée) ; null : refusée */
@@ -86,6 +90,8 @@ export class Api {
       if (req.method === 'OPTIONS') return this.send(req, res, 204, '', path.startsWith('/api/v1/admin/') ? NO_CORS : {});
       if (path === '/healthz') return this.json(req, res, 200, { ok: true });
       if (this.svc.ipBanned(ip)) throw new HttpError(403, 'banned');
+      // /data/ a ses propres limites (une synchro d'obstacles demande ~160 paquets d'un coup)
+      if (this.appData && await this.appData.handle(req, res, path, url.searchParams, ip)) return;
       if (!this.rate.hit(ip)) throw new HttpError(429, 'rate-limited', 'trop de requêtes, réessayer dans une minute');
       if (path.startsWith('/api/')) return await this.api(req, res, path, url.searchParams, ip);
       if (this.svc.cfg.lt24 && /^(\/lt24)?\/(client|track)\.php$/.test(path)) {

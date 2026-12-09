@@ -21,6 +21,8 @@ export async function start(cfg: Config = loadConfig(), file?: string): Promise<
   const api = new Api(svc);
   const server = createServer({ keepAliveTimeout: 65000, requestTimeout: 30000, headersTimeout: 15000 }, (req, res) => { void api.handle(req, res); });
   const socket = new LiveSocket(svc, api, server);
+  // /data/ : copie d'openAIP chaque jour, paquets d'obstacles chaque lundi
+  api.appData?.start();
   const maint = setInterval(() => {
     try { svc.maintain(); } catch (e) { console.error('[entretien]', e); }
   }, 60000);
@@ -37,6 +39,7 @@ export async function start(cfg: Config = loadConfig(), file?: string): Promise<
     closed = true;
     clearInterval(maint);
     clearInterval(mapTick);
+    api.appData?.stop();
     socket.close();
     await new Promise<void>(ok => { server.close(() => ok()); server.closeAllConnections(); });
     store.checkpoint();

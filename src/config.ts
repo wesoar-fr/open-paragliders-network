@@ -1,5 +1,8 @@
 // Réglages du serveur, tous par variables d'environnement (voir README.md, « Configuration »).
 
+import { join } from 'node:path';
+import type { AppDataConfig } from './appdata.ts';
+
 export interface AppKey { name: string; key: string }
 
 export interface Config {
@@ -56,6 +59,8 @@ export interface Config {
   obstaclesUrl: string;
   /** les fichiers OpenAIR par pays d'openAIP, que le serveur lit pour les espaces aériens de ses cartes ; vide = aucun */
   airspacesUrl: string;
+  /** les données servies sous /data/ (appdata.ts) : paquets d'obstacles, copie d'openAIP, relais NOTAM et ZSM ; null = aucune */
+  appData: AppDataConfig | null;
 }
 
 /** les paquets d'obstacles de WeSoar : OpenStreetMap du monde entier et l'OFAC en Suisse, refaits chaque semaine, CORS ouvert */
@@ -114,7 +119,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     legalUrl: /^https:\/\/\S+$/.test(env.LEGAL_URL ?? '') ? env.LEGAL_URL! : '',
     obstaclesUrl: obstaclesOf(env.OBSTACLES_URL),
     airspacesUrl: obstaclesOf(env.AIRSPACES_URL, AIRSPACES_URL),
+    appData: appDataOf(env),
   };
+}
+
+const list = (v: string | undefined) => (v ?? '').split(/[\s,]+/).filter(k => k.length >= 8);
+
+/** PACKS_DIR, OBSTACLES_BUILD, AIRSPACE_MIRROR=1, NOTAM_KEYS, ZSM_KEYS + ZSM_SOURCE : chacun ouvre sa partie de /data/ ; aucun = pas de /data/ */
+function appDataOf(env: NodeJS.ProcessEnv): AppDataConfig | null {
+  const c: AppDataConfig = {
+    dir: join(env.DATA_DIR || './data', 'appdata'),
+    packsDir: env.PACKS_DIR?.trim() ?? '',
+    buildScript: env.OBSTACLES_BUILD?.trim() ?? '',
+    notamKeys: list(env.NOTAM_KEYS),
+    zsmKeys: list(env.ZSM_KEYS),
+    zsmSource: /^https:\/\/\S+$/.test(env.ZSM_SOURCE ?? '') ? env.ZSM_SOURCE! : '',
+    contact: env.CONTACT || '',
+    airspace: bool(env, 'AIRSPACE_MIRROR', false),
+  };
+  return c.packsDir || c.airspace || c.notamKeys.length || (c.zsmSource && c.zsmKeys.length) ? c : null;
 }
 
 /** OBSTACLES_URL, AIRSPACES_URL : absent = l'adresse par défaut ; « off » (ou toute valeur qui n'est pas une adresse https) = aucun */
