@@ -110,6 +110,7 @@ function about(contact, legal, privacy) {
     P('Choisis le classement dans la liste : la fiche d’un pilote donne ses points, et les cercles sur la carte montrent où il doit revenir pour boucler son triangle (deux chez XContest : 20 % et 5 %). Ces calculs sont indicatifs : seul le classement officiel compte.'),
     H('Ce qui est montré'),
     P('Prénom, nom, voile, position et trace du dernier vol du jour, tels que le pilote les a donnés dans son logiciel. Un pilote peut ne pas apparaître ici sans quitter le réseau (dans WS Nav : Trafic & live › Open Paragliders Network › « Visible sur la carte web »). Le serveur garde les traces 72 h, puis les efface.'),
+    P('En zoomant, les obstacles aériens apparaissent en rouge : lignes électriques en trait plein, câbles (remontées, câbles de transport, tyroliennes) en tirets, antennes et éoliennes ; touche-les pour leur nom et leur hauteur. Ils viennent d’OpenStreetMap et, en Suisse, de l’OFAC : il peut en manquer.'),
     H('Sécurité'),
     el('p', {}, 'Cette carte ne prévient pas les secours : en cas de danger, appelle le 112. Les pilotes qui ont signalé un besoin d’aide sont aussi sur ', link('/sos', 'la page des alertes'), '.'),
     H('Pour les développeurs'),
@@ -122,6 +123,7 @@ function about(contact, legal, privacy) {
     P('Pick the contest in the list: a pilot’s card gives their points, and the circles on the map show where they have to come back to close their triangle (two for XContest: 20 % and 5 %). These figures are indicative: only the official ranking counts.'),
     H('What is shown'),
     P('First name, last name, wing, position and track of the last flight of the day, as the pilot typed them in their app. A pilot can stay off this map without leaving the network (in WS Nav: Traffic & live › Open Paragliders Network › « Visible on the web map »). The server keeps tracks 72 h, then deletes them.'),
+    P('Zoomed in, aerial obstacles show in red: power lines solid, cables (lifts, goods cables, zip lines) dashed, masts and wind turbines; tap one for its name and height. They come from OpenStreetMap and, in Switzerland, from the FOCA: some may be missing.'),
     H('Safety'),
     el('p', {}, 'This map does not alert the rescue services: in an emergency, call 112. Pilots who asked for help are also on ', link('/sos', 'the alerts page'), '.'),
     H('Developers'),
@@ -135,7 +137,14 @@ function about(contact, legal, privacy) {
   $('aboutText').replaceChildren(...kids);
 }
 about('');
-fetch('/api/v1').then(r => r.json()).then(d => about(d.contact, d.legal, d.privacy)).catch(() => { /* sans contact */ });
+fetch('/api/v1').then(r => r.json()).then(d => {
+  about(d.contact, d.legal, d.privacy);
+  // les obstacles (obstacles.js), sous les pilotes et leurs traces ; un clic sur un pilote reste pour lui
+  if (typeof d.obstacles === 'string' && /^https:\/\//.test(d.obstacles)) mapReady.then(() => new ObstacleLayer(map, d.obstacles, {
+    before: 'zone-fill',
+    busy: p => map.queryRenderedFeatures(p, { layers: ['pos', 'pos-up', 'labels', 'tails', 'sel', 'clusters'] }).length > 0 || (air3d.on && !!air3d.pick(p, true)),
+  }));
+}).catch(() => { /* sans contact */ });
 $('aboutBtn').addEventListener('click', () => { $('about').hidden = false; });
 $('aboutClose').addEventListener('click', () => { $('about').hidden = true; });
 $('about').addEventListener('click', e => { if (e.target === $('about')) $('about').hidden = true; });

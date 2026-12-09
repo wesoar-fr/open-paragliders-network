@@ -52,7 +52,12 @@ export interface Config {
   privacyUrl: string;
   /** les mentions légales de l'exploitant (qui publie les pages publiques, son hébergeur) ; vide = pas de lien */
   legalUrl: string;
+  /** les paquets d'obstacles aériens par carré de 1° (ceux de l'appli WS Nav), dessinés sur la carte publique ; vide = pas d'obstacles */
+  obstaclesUrl: string;
 }
+
+/** les paquets d'obstacles de WeSoar : OpenStreetMap du monde entier et l'OFAC en Suisse, refaits chaque semaine, CORS ouvert */
+export const OBSTACLES_URL = 'https://nav.wesoar.fr/obstacles/cells/';
 
 const num = (env: NodeJS.ProcessEnv, k: string, d: number, min = -Infinity, max = Infinity) => {
   const v = env[k];
@@ -103,7 +108,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     vapidSubject: env.VAPID_SUBJECT || subjectOf(env.CONTACT),
     privacyUrl: /^https:\/\/\S+$/.test(env.PRIVACY_URL ?? '') ? env.PRIVACY_URL! : '',
     legalUrl: /^https:\/\/\S+$/.test(env.LEGAL_URL ?? '') ? env.LEGAL_URL! : '',
+    obstaclesUrl: obstaclesOf(env.OBSTACLES_URL),
   };
+}
+
+/** OBSTACLES_URL : absent = ceux de WeSoar ; « off » (ou toute valeur qui n'est pas une adresse https) = aucun */
+function obstaclesOf(v: string | undefined): string {
+  if (v === undefined || v.trim() === '') return OBSTACLES_URL;
+  const u = v.trim();
+  return /^https:\/\/[^\s/]+\/\S*$/.test(u) ? (u.endsWith('/') ? u : u + '/') : '';
 }
 
 /** CONTACT comme « sub » VAPID : une adresse mail ou un site ; sinon vide */

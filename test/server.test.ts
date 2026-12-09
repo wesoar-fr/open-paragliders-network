@@ -2,7 +2,8 @@ import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 import { WebSocket } from 'ws';
-import { loadConfig } from '../src/config.ts';
+import { loadConfig, OBSTACLES_URL } from '../src/config.ts';
+import { cspOf } from '../src/http.ts';
 import { start, type Running } from '../src/server.ts';
 
 const KEY = 'cle-de-test-wsnav';
@@ -218,6 +219,15 @@ test('mentions légales et confidentialité de l’exploitant dans GET /api/v1, 
   const cfg = loadConfig({ LEGAL_URL: 'https://example.org/mentions/', PRIVACY_URL: 'http://example.org/privacy' });
   assert.equal(cfg.legalUrl, 'https://example.org/mentions/');
   assert.equal(cfg.privacyUrl, '', 'une adresse http est refusée');
+});
+
+test('obstacles de la carte publique : ceux de WeSoar par défaut, une autre adresse https, ou aucun', () => {
+  assert.equal(loadConfig({}).obstaclesUrl, OBSTACLES_URL);
+  assert.equal(loadConfig({ OBSTACLES_URL: 'https://example.org/cells' }).obstaclesUrl, 'https://example.org/cells/');
+  assert.equal(loadConfig({ OBSTACLES_URL: 'off' }).obstaclesUrl, '');
+  assert.equal(loadConfig({ OBSTACLES_URL: 'http://example.org/cells/' }).obstaclesUrl, '');
+  assert.match(cspOf('https://example.org/cells/'), /connect-src [^;]* https:\/\/example\.org;/, 'les pages peuvent lire les paquets');
+  assert.doesNotMatch(cspOf(''), /example/);
 });
 
 test('HTTP : envoi, doublons, direct, suite avec since, GeoJSON, trace', async () => {

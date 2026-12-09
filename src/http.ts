@@ -34,9 +34,11 @@ export const clientIp = (req: IncomingMessage, trustProxy: boolean) =>
 /** comparé sur les empreintes : ni le contenu ni la longueur ne transparaissent dans le temps de réponse */
 const eq = (a: string, b: string) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
-/** les pages : scripts et feuilles d'ici et du CDN (avec leur empreinte), cartes et relief, rien d'autre */
-const CSP = "default-src 'none'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data:; "
-  + "connect-src 'self' wss: https://tiles.openfreemap.org https://tiles.mapterhorn.com; worker-src 'self' blob:; child-src blob:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+/** les pages : scripts et feuilles d'ici et du CDN (avec leur empreinte), cartes, relief et obstacles, rien d'autre */
+export const cspOf = (obstaclesUrl: string) =>
+  "default-src 'none'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https:; font-src 'self' data:; "
+  + `connect-src 'self' wss: https://tiles.openfreemap.org https://tiles.mapterhorn.com${obstaclesUrl ? ' ' + new URL(obstaclesUrl).origin : ''}; `
+  + "worker-src 'self' blob:; child-src blob:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 /** une connexion LiveTrack24 avec mot de passe coûte un scrypt, qui bloque le serveur le temps du calcul */
 const LT24_LOGIN_COST = 20;
 /** la carte publique est la même pour tous ses lecteurs : calculée et compressée au plus une fois par MAP_CACHE_MS */
@@ -52,7 +54,8 @@ export class Api {
   private mapCache = { at: 0, json: '', gz: null as Buffer | null };
 
   readonly svc: Service;
-  constructor(svc: Service) { this.svc = svc; this.rate = new RateLimiter(svc.cfg.rateHttp); }
+  private csp: string;
+  constructor(svc: Service) { this.svc = svc; this.rate = new RateLimiter(svc.cfg.rateHttp); this.csp = cspOf(svc.cfg.obstaclesUrl); }
 
   /** nom du logiciel si la clé est bonne ; '' quand le serveur est ouvert (aucune clé réglée) ; null : refusée */
   appOf(key: unknown): string | null {
@@ -198,6 +201,7 @@ export class Api {
       retentionH: c.retentionH, liveWindowS: c.liveWindowMin * 60, minEvery: c.minEvery, defaultEvery: c.defaultEvery,
       defaultTrailS: c.defaultTrailS, maxBatch: c.maxBatch, appKeyRequired: !this.svc.apps.open, lt24: c.lt24,
       ...(c.legalUrl ? { legal: c.legalUrl } : {}), ...(c.privacyUrl ? { privacy: c.privacyUrl } : {}),
+      ...(c.obstaclesUrl ? { obstacles: c.obstaclesUrl } : {}),
     };
   }
 
@@ -320,7 +324,7 @@ export class Api {
     res.writeHead(200, {
       'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache',
       'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'X-Robots-Tag': 'noindex, nofollow',
-      ...(extname(file) === '.html' ? { 'Content-Security-Policy': CSP } : {}),
+      ...(extname(file) === '.html' ? { 'Content-Security-Policy': this.csp } : {}),
     });
     createReadStream(file).pipe(res);
   }

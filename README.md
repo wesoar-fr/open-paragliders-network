@@ -68,6 +68,7 @@ la clé, et le mot de passe du back-office (aussi dans `data/local.txt`). Clé e
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | vides | clés des notifications d'un lien de suivi (Web Push, base64url) ; vides = tirées au premier démarrage et gardées dans la base. Les changer coupe tous les abonnés |
 | `PRIVACY_URL` | vide | politique de confidentialité de l'exploitant (`https://…`), liée par la barre des notifications d'un lien de suivi (ce qu'un proche accepte en les activant), par « À propos » de la carte publique et par la page des alertes ; publique dans `GET /api/v1` |
 | `LEGAL_URL` | vide | mentions légales de l'exploitant (`https://…` : qui publie les pages publiques, son hébergeur), liées par « À propos » de la carte publique et par la page des alertes ; publique dans `GET /api/v1`. En France, une carte publique qui montre des pilotes nommés les demande (LCEN, art. 1-1) |
+| `OBSTACLES_URL` | paquets de WeSoar | obstacles aériens dessinés sur la carte publique (lignes électriques, câbles, antennes, éoliennes) : l'adresse `https://…/` des paquets par carré de 1° de WS Nav (`index.json`, `45_6.json`, `ch/` pour l'OFAC) ; absent = `https://nav.wesoar.fr/obstacles/cells/`, `off` = aucun. Publique dans `GET /api/v1` (`obstacles`) |
 | `VAPID_SUBJECT` | `CONTACT` | qui joindre pour les services de notification (`mailto:…` ou `https://…`) ; sans lui ni `CONTACT` : l'adresse du serveur |
 
 ## Déployer (VPS)
@@ -135,4 +136,5 @@ développeurs et son exemple (`public/docs/`) sont sous la même licence.
 
 MapLibre GL JS, servi depuis `public/vendor/maplibre-gl-6.14.0/`, reste sous sa licence BSD à 3 clauses (`LICENSE.txt`
 du même dossier). Les fonds de carte viennent d'OpenFreeMap (© OpenMapTiles, données © contributeurs OpenStreetMap,
-ODbL) et le relief de Mapterhorn (données ouvertes de chaque pays, Copernicus GLO-30 ailleurs) : leurs mentions sont affichées sur chaque carte.
+ODbL) et le relief de Mapterhorn (données ouvertes de chaque pays, Copernicus GLO-30 ailleurs) : leurs mentions sont affichées sur chaque carte. Les obstacles de la carte publique viennent
+d'OpenStreetMap (ODbL) et, en Suisse, de l'OFAC (données ouvertes, source citée sur la carte).
