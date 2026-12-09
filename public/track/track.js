@@ -6,6 +6,7 @@
 import { pilotKind, splitFlights } from '/lib/flights.js';
 import { scoreFlight } from '/lib/xc.js';
 import { heightAboveGround } from '/lib/ground.js';
+import { AirspaceLayer } from '/lib/airspaces.js';
 
 const fr = /^fr/i.test(navigator.language);
 const T = fr
@@ -179,8 +180,9 @@ function onPilot(p) {
 }
 
 map.on('load', () => {
-  // les obstacles (obstacles.js) comme sur la carte publique, sous la trace et le pilote
+  // les espaces aériens (airspaces.js) puis les obstacles (obstacles.js) comme sur la carte publique, sous la trace et le pilote
   fetch('/api/v1').then(r => r.json()).then(d => {
+    if (d.airspaces === true) new AirspaceLayer(map, { before: 'track-case', busy: onPilot });
     if (typeof d.obstacles === 'string' && /^https:\/\//.test(d.obstacles)) new ObstacleLayer(map, d.obstacles, { before: 'track-case', busy: onPilot });
   }).catch(() => { /* sans obstacles */ });
   map.addSource('track', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });

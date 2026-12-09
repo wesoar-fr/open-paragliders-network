@@ -5,6 +5,7 @@
 
 import { LEAGUES, circle, closingZone, leagueScore, scoreFlight } from '/lib/xc.js';
 import { heightAboveGround } from '/lib/ground.js';
+import { AirspaceLayer } from '/lib/airspaces.js';
 
 const fr = /^fr/i.test(navigator.language);
 const T = fr ? {
@@ -140,11 +141,12 @@ function about(contact, legal, privacy) {
 about('');
 fetch('/api/v1').then(r => r.json()).then(d => {
   about(d.contact, d.legal, d.privacy);
-  // les obstacles (obstacles.js), sous les pilotes et leurs traces ; un clic sur un pilote reste pour lui
-  if (typeof d.obstacles === 'string' && /^https:\/\//.test(d.obstacles)) mapReady.then(() => new ObstacleLayer(map, d.obstacles, {
-    before: 'zone-fill',
-    busy: p => map.queryRenderedFeatures(p, { layers: ['pos', 'pos-up', 'labels', 'tails', 'sel', 'clusters'] }).length > 0 || (air3d.on && !!air3d.pick(p, true)),
-  }));
+  // un clic sur un pilote reste pour lui
+  const busy = p => map.queryRenderedFeatures(p, { layers: ['pos', 'pos-up', 'labels', 'tails', 'sel', 'clusters'] }).length > 0 || (air3d.on && !!air3d.pick(p, true));
+  // les espaces aériens (airspaces.js), sous les obstacles
+  if (d.airspaces === true) mapReady.then(() => new AirspaceLayer(map, { before: 'zone-fill', busy }));
+  // les obstacles (obstacles.js), sous les pilotes et leurs traces
+  if (typeof d.obstacles === 'string' && /^https:\/\//.test(d.obstacles)) mapReady.then(() => new ObstacleLayer(map, d.obstacles, { before: 'zone-fill', busy }));
 }).catch(() => { /* sans contact */ });
 $('aboutBtn').addEventListener('click', () => { $('about').hidden = false; });
 $('aboutClose').addEventListener('click', () => { $('about').hidden = true; });

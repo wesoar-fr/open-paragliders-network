@@ -19,6 +19,7 @@ Le direct demande un processus qui tourne en permanence (WebSocket), donc un VPS
 | Pilotes | Prénom, nom, voile, type d'aéronef, logiciel : visibles des autres. Pas de compte : l'appareil choisit un identifiant et un secret, réservés au premier envoi. « Oublie-moi » efface tout. |
 | Historique | 72 h, puis effacé. Base bornée (`MAX_DB_MB`) et place libre gardée sur le disque (`MIN_FREE_DISK_MB`) : au-delà, les plus vieux points sont réécrits (la place libérée sert aux suivants, le fichier ne grossit plus). |
 | Carte publique | `/` : les pilotes du jour, comme XContest Live, sans appli ni clé. Pour chacun son dernier vol de la journée (jour solaire là où il est), sa distance libre, le triangle FAI ou plat qu'il ferait s'il bouclait ; recherche, tri, groupes de pilotes quand ils sont trop serrés, traces des autres sur demande. Un pilote choisi montre tout son dernier vol, ses points XContest ou CFD (au choix) et les cercles où il doit revenir pour boucler son triangle (XContest : 20 % et 5 % pour le ×1,6 ; CFD : 5 % ou 3 km). Relief en 3D avec les pilotes à leur altitude. Un pilote qui dit `public: false` n'y est pas. |
+| Espaces aériens | Sur la carte publique et le lien de suivi, à partir du zoom 8 : les zones d'openAIP (fichiers OpenAIR par pays), que le serveur va chercher lui-même (openAIP n'envoie pas d'en-tête CORS), garde dans `DATA_DIR/airspaces/` et redemande au plus une fois par jour (`If-Modified-Since`). Les pages lisent `GET /api/v1/airspaces?bbox=ouest,sud,est,nord` (sans clé, 8° de côté au plus, gzip, gardé 10 min par le navigateur) : un `FeatureCollection` de polygones, coordonnées à 5 décimales, avec pour chaque zone `name`, `cls` (classe), `type`, `kind` (`r` réglementée / dangereuse / interdite, `c` CTR / TMA / CTA, `o` les autres), `lower` / `upper` (texte : `GND`, `UNL`, `FL65`, `3000 ft AMSL`, `1000 ft AGL`), `lowerM` / `upperM` (m, `null` si illisible ou illimité), `lowerRef` / `upperRef` (`GND`, `MSL`, `AGL`, `STD`, `UNL`), `act` (fenêtres d'activation `début/fin` en s UTC, séparées par des virgules) et `notam` (activée par NOTAM). Les pays d'une vue viennent d'une table de boîtes (`src/airspaces.ts`) ; ni FIR, ni secteurs d'information (SIV), ni routes, ni zones au-dessus du FL195, ni zones dont l'activation est passée. Pas pour les logiciels de vol : ce n'est pas le protocole. |
 | Vols | Une trace est découpée en vols (arrêt au sol, trou dans la trace) : plusieurs vols le même jour ne font pas un seul trait (`public/lib/flights.js`). Distances et triangles dans `public/lib/xc.js`, le même code pour le serveur et les pages. |
 | Lien de suivi | Un lien par pilote (`/p/<jeton>`), permanent, à partager aux proches : une carte en direct de ce seul pilote, avec tout ce que le serveur garde (72 h) découpé en vols et la distance de chacun, en 3D, sans appli ni compte. Le pilote peut le régénérer : l'ancien cesse de marcher tout de suite. Le jeton est tiré par l'appareil, le serveur n'en garde que l'empreinte. |
 | SOS | Un pilote posé qui a besoin d'aide le signale (`POST /api/v1/status`) : son nom et sa position s'affichent sur la page publique `/sos`, visible de tous sans appli ni compte, et partent aussitôt aux logiciels abonnés à sa zone, même s'il n'envoie plus de points, et à ceux qui s'y abonnent plus tard. « Posé OK » retire l'alerte, sinon elle dure 72 h au plus. C'est de l'entraide entre pilotes : ça ne prévient pas les secours. |
@@ -69,6 +70,7 @@ la clé, et le mot de passe du back-office (aussi dans `data/local.txt`). Clé e
 | `PRIVACY_URL` | vide | politique de confidentialité de l'exploitant (`https://…`), liée par la barre des notifications d'un lien de suivi (ce qu'un proche accepte en les activant), par « À propos » de la carte publique et par la page des alertes ; publique dans `GET /api/v1` |
 | `LEGAL_URL` | vide | mentions légales de l'exploitant (`https://…` : qui publie les pages publiques, son hébergeur), liées par « À propos » de la carte publique et par la page des alertes ; publique dans `GET /api/v1`. En France, une carte publique qui montre des pilotes nommés les demande (LCEN, art. 1-1) |
 | `OBSTACLES_URL` | paquets de WeSoar | obstacles aériens dessinés sur la carte publique (lignes électriques, câbles, antennes, éoliennes) : l'adresse `https://…/` des paquets par carré de 1° de WS Nav (`index.json`, `45_6.json`, `ch/` pour l'OFAC) ; absent = `https://nav.wesoar.fr/obstacles/cells/`, `off` = aucun. Publique dans `GET /api/v1` (`obstacles`) |
+| `AIRSPACES_URL` | exports d'openAIP | où le serveur lit les espaces aériens de ses cartes (`fr_asp_v2.txt`… par pays, OpenAIR v2) ; absent = `https://storage.openaip.net/openaip-system-exports/`, `off` = aucun. Seul le serveur s'y connecte (rien à ajouter à la CSP des pages). `GET /api/v1` dit `airspaces: true` quand ils sont servis |
 | `VAPID_SUBJECT` | `CONTACT` | qui joindre pour les services de notification (`mailto:…` ou `https://…`) ; sans lui ni `CONTACT` : l'adresse du serveur |
 
 ## Déployer (VPS)
@@ -114,12 +116,15 @@ src/service.ts   appareils et secrets, envoi, oubli, bannissements, entretien ch
 src/daymap.ts    carte publique : dernier vol du jour de chaque pilote, distances recalculées en tâche de fond
 src/apps.ts      logiciels autorisés : clés créées, renouvelées, révoquées au back-office
 src/http.ts      API HTTP, back-office, fichiers
+src/openair.ts   lecture des fichiers OpenAIR (zones, arcs, cercles, limites)
+src/airspaces.ts espaces aériens des cartes : pays d'une vue, fichiers d'openAIP gardés, GeoJSON d'une vue
 src/ws.ts        WebSocket
 src/lt24.ts      LiveTrack24
 public/live/     carte publique du jour (servie à /)
 public/admin/    carte du back-office
 public/lib/      partagé : basemap.js (fond et relief), air3d.js (pilotes en l'air en 3D), xc.js (distances, triangles,
-                 points XContest / CFD), flights.js (découpage en vols) ; xc.js et flights.js servent aussi au serveur
+                 points XContest / CFD), flights.js (découpage en vols), obstacles.js et airspaces.js (obstacles et espaces
+                 aériens), ground.js (hauteur du sol sous un pilote) ; xc.js et flights.js servent aussi au serveur
 public/track/    page d'un lien de suivi
 public/sos/      page publique des SOS
 public/docs/     doc des développeurs, servie à /docs/
@@ -137,4 +142,7 @@ développeurs et son exemple (`public/docs/`) sont sous la même licence.
 MapLibre GL JS, servi depuis `public/vendor/maplibre-gl-6.14.0/`, reste sous sa licence BSD à 3 clauses (`LICENSE.txt`
 du même dossier). Les fonds de carte viennent d'OpenFreeMap (© OpenMapTiles, données © contributeurs OpenStreetMap,
 ODbL) et le relief de Mapterhorn (données ouvertes de chaque pays, Copernicus GLO-30 ailleurs) : leurs mentions sont affichées sur chaque carte. Les obstacles de la carte publique viennent
-d'OpenStreetMap (ODbL) et, en Suisse, de l'OFAC (données ouvertes, source citée sur la carte).
+d'OpenStreetMap (ODbL) et, en Suisse, de l'OFAC (données ouvertes, source citée sur la carte). Les espaces aériens
+viennent d'openAIP (© openAIP / Garrecht Avionik GmbH, CC BY-NC 4.0, montrés gratuitement avec leur accord écrit) :
+« Espaces aériens © openAIP (CC BY-NC 4.0) » est affiché sur chaque carte qui les montre, et ils ne doivent jamais
+être vendus ni servir à un service payant.

@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { Airspaces, MAX_SPAN } from './airspaces.ts';
 import { AppError } from './apps.ts';
 import { parseArea, wire, wireGnd, type BBox, type Fix } from './fix.ts';
 import { handleLt24 } from './lt24.ts';
@@ -55,7 +56,12 @@ export class Api {
 
   readonly svc: Service;
   private csp: string;
-  constructor(svc: Service) { this.svc = svc; this.rate = new RateLimiter(svc.cfg.rateHttp); this.csp = cspOf(svc.cfg.obstaclesUrl); }
+  /** les espaces aériens des cartes (openAIP), lus par le serveur ; null : AIRSPACES_URL=off */
+  airspaces: Airspaces | null;
+  constructor(svc: Service) {
+    this.svc = svc; this.rate = new RateLimiter(svc.cfg.rateHttp); this.csp = cspOf(svc.cfg.obstaclesUrl);
+    this.airspaces = svc.cfg.airspacesUrl ? new Airspaces(join(svc.cfg.dataDir, 'airspaces'), svc.cfg.airspacesUrl) : null;
+  }
 
   /** nom du logiciel si la clé est bonne ; '' quand le serveur est ouvert (aucune clé réglée) ; null : refusée */
   appOf(key: unknown): string | null {
@@ -134,6 +140,8 @@ export class Api {
     if (m === 'GET' && path === '/api/v1/map') return this.mapList(req, res);
     const mm = /^\/api\/v1\/map\/(\d+)$/.exec(path);
     if (m === 'GET' && mm) return this.json(req, res, 200, svc.mapPilot(Number(mm[1]), q.get('since')));
+    // les espaces aériens d'une vue, pour les cartes du serveur (openAIP, lu par le serveur : pas de CORS chez eux)
+    if (m === 'GET' && path === '/api/v1/airspaces') return this.airspaceList(req, res, q);
     // X-WSNav-Key : l'en-tête des autres serveurs WeSoar (src/core/services.ts de WS Nav, keyedRequest)
     const app = this.appOf(req.headers['x-app-key'] ?? req.headers['x-wsnav-key'] ?? q.get('key'));
     if (app === null) throw new HttpError(401, 'app-key-required', 'clé de logiciel absente ou inconnue (en-tête X-App-Key)');
@@ -194,6 +202,24 @@ export class Api {
     res.end(data);
   }
 
+  /** GET /api/v1/airspaces?bbox=ouest,sud,est,nord : les zones de la vue en GeoJSON, MAX_SPAN° de côté au plus */
+  private async airspaceList(req: IncomingMessage, res: ServerResponse, q: URLSearchParams) {
+    if (!this.airspaces) throw new HttpError(404, 'not-found');
+    const b = parseArea(q.get('bbox') ?? '');
+    const a = b && b !== 'invalid' ? await this.airspaces.geojson(b) : null;
+    if (!a) throw new HttpError(400, 'bad-bbox', `bbox=ouest,sud,est,nord, ${MAX_SPAN}° de côté au plus`);
+    const h: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=600', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };
+    let data: Buffer = Buffer.from(a.json);
+    if (a.gz && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+      data = a.gz;
+      h['Content-Encoding'] = 'gzip';
+      h.Vary = 'Accept-Encoding';
+    }
+    h['Content-Length'] = String(data.length);
+    res.writeHead(200, h);
+    res.end(data);
+  }
+
   info() {
     const c = this.svc.cfg;
     return {
@@ -201,7 +227,7 @@ export class Api {
       retentionH: c.retentionH, liveWindowS: c.liveWindowMin * 60, minEvery: c.minEvery, defaultEvery: c.defaultEvery,
       defaultTrailS: c.defaultTrailS, maxBatch: c.maxBatch, appKeyRequired: !this.svc.apps.open, lt24: c.lt24,
       ...(c.legalUrl ? { legal: c.legalUrl } : {}), ...(c.privacyUrl ? { privacy: c.privacyUrl } : {}),
-      ...(c.obstaclesUrl ? { obstacles: c.obstaclesUrl } : {}),
+      ...(c.obstaclesUrl ? { obstacles: c.obstaclesUrl } : {}), ...(this.airspaces ? { airspaces: true } : {}),
     };
   }
 

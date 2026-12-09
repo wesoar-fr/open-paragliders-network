@@ -54,10 +54,14 @@ export interface Config {
   legalUrl: string;
   /** les paquets d'obstacles aériens par carré de 1° (ceux de l'appli WS Nav), dessinés sur la carte publique ; vide = pas d'obstacles */
   obstaclesUrl: string;
+  /** les fichiers OpenAIR par pays d'openAIP, que le serveur lit pour les espaces aériens de ses cartes ; vide = aucun */
+  airspacesUrl: string;
 }
 
 /** les paquets d'obstacles de WeSoar : OpenStreetMap du monde entier et l'OFAC en Suisse, refaits chaque semaine, CORS ouvert */
 export const OBSTACLES_URL = 'https://nav.wesoar.fr/obstacles/cells/';
+/** les exports par pays d'openAIP (fr_asp_v2.txt…), refaits chaque jour ; CC BY-NC 4.0 */
+export const AIRSPACES_URL = 'https://storage.openaip.net/openaip-system-exports/';
 
 const num = (env: NodeJS.ProcessEnv, k: string, d: number, min = -Infinity, max = Infinity) => {
   const v = env[k];
@@ -109,12 +113,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     privacyUrl: /^https:\/\/\S+$/.test(env.PRIVACY_URL ?? '') ? env.PRIVACY_URL! : '',
     legalUrl: /^https:\/\/\S+$/.test(env.LEGAL_URL ?? '') ? env.LEGAL_URL! : '',
     obstaclesUrl: obstaclesOf(env.OBSTACLES_URL),
+    airspacesUrl: obstaclesOf(env.AIRSPACES_URL, AIRSPACES_URL),
   };
 }
 
-/** OBSTACLES_URL : absent = ceux de WeSoar ; « off » (ou toute valeur qui n'est pas une adresse https) = aucun */
-function obstaclesOf(v: string | undefined): string {
-  if (v === undefined || v.trim() === '') return OBSTACLES_URL;
+/** OBSTACLES_URL, AIRSPACES_URL : absent = l'adresse par défaut ; « off » (ou toute valeur qui n'est pas une adresse https) = aucun */
+function obstaclesOf(v: string | undefined, def = OBSTACLES_URL): string {
+  if (v === undefined || v.trim() === '') return def;
   const u = v.trim();
   return /^https:\/\/[^\s/]+\/\S*$/.test(u) ? (u.endsWith('/') ? u : u + '/') : '';
 }

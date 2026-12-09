@@ -98,3 +98,5 @@ label > select { margin-top: 2px; color: var(--fg); }
 /* fiche d'un obstacle (obstacles.js) : le fond des bulles de MapLibre reste blanc, même en thème sombre */
 .ob-pop { color: #1d2330; font-size: 13px; line-height: 1.35; }
 .ob-pop strong { color: #c8102e; }
+.asp-pop { color: #1d2330; font-size: 13px; line-height: 1.35; max-height: 40vh; overflow: auto; }
+.asp-pop > div + div { margin-top: 6px; padding-top: 6px; border-top: 1px solid #e2e4e9; }
