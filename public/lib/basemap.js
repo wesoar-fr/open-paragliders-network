@@ -25,13 +25,16 @@ const DEM_3D_MAXZOOM = 11;
 const DEM_CREDIT = 'Relief <a href="https://mapterhorn.com/attribution">© Mapterhorn</a>';
 /** relief à sa vraie hauteur (demande du 04/11 : plus d’exagération) ; les pilotes en 3D suivent la même échelle */
 const EXAGGERATION = 1;
-/** finesse du dessin, au plus 2 pixels par point comme dans l'appli : au-delà (écrans 2,3 à 3,5) la carte en 3D demande
- *  2 à 3 fois plus de mémoire au processeur graphique pour une différence qui ne se voit pas */
-const PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 2);
+/** finesse du dessin, au plus 1,5 pixel par point (le pilote, 10/12 : la carte rame sur un PC à puce graphique intégrée) :
+ *  à 2, un écran de PC fin (×2,3) dessine 3 millions de points à chaque image, mesuré 16 à 27 images/s en 3D sur une
+ *  Intel Iris Xe ; à 1,5, presque deux fois moins de points */
+const PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, 1.5);
 /** couleur sous la carte : celle du sol, pour qu'une image pas encore dessinée ne fasse pas un éclair blanc */
 const GROUND = '#93A566';
 /** inclinaison de la vue 3D, et la plus forte permise */
 const PITCH_3D = 62, MAX_PITCH = 75;
+/** le choix 2D / 3D fait avec le bouton */
+const VIEW3D_KEY = 'opn.3d';
 /** le zoom de vol de l'appli : les icônes et les textes à leur taille ; plus petits en dézoomant, un peu plus grands au
  *  zoom 14 (layers.ts atZoom, iconAtZoom) */
 const FLY_ZOOM = 11.2;
@@ -282,7 +285,9 @@ function resolveImages(map, make) {
   map.__imageMakers.push(make);
 }
 
-/** le bouton 2D / 3D de la carte ; le choix reste dans ce navigateur */
+/** le bouton 2D / 3D de la carte ; à plat d'office (le pilote, 10/12 : la 3D fait ramer les PC), la 3D seulement si
+ *  on l'a choisie avec le bouton dans ce navigateur. Nouvelle clé : l'ancienne (opn.view3d) valait '1' sans qu'on ait
+ *  rien choisi, puisqu'elle était écrite dès l'ouverture */
 class View3d {
   onAdd(map) {
     this.map = map;
@@ -292,11 +297,14 @@ class View3d {
     this.btn = document.createElement('button');
     this.btn.type = 'button';
     this.btn.className = 'view3d';
-    this.btn.addEventListener('click', () => this.set(!this.on));
+    this.btn.addEventListener('click', () => {
+      this.set(!this.on);
+      try { localStorage.setItem(VIEW3D_KEY, this.on ? '1' : '0'); } catch { /* stockage fermé */ }
+    });
     this.box.append(this.btn);
     let saved = null;
-    try { saved = localStorage.getItem('opn.view3d'); } catch { /* stockage fermé */ }
-    const start = () => this.set(saved !== '0', true);
+    try { saved = localStorage.getItem(VIEW3D_KEY); } catch { /* stockage fermé */ }
+    const start = () => this.set(saved === '1', true);
     // dès que le style est lu : avec 'load' la carte se chargeait d'abord à plat, puis une 2e fois inclinée
     map.once('style.load', start);
     return this.box;
@@ -308,9 +316,8 @@ class View3d {
     this.btn.textContent = on ? '2D' : '3D';
     this.btn.title = on ? 'Revenir à la carte à plat' : 'Relief en 3D';
     this.map.setTerrain(on ? { source: 'dem-3d', exaggeration: EXAGGERATION } : null);
-    // au chargement, une vue déjà inclinée (adresse de la page) reste comme elle est
-    if (!first || (on && !this.map.getPitch())) this.map.easeTo({ pitch: on ? PITCH_3D : 0, duration: first ? 0 : 700 });
-    try { localStorage.setItem('opn.view3d', on ? '1' : '0'); } catch { /* stockage fermé */ }
+    // au chargement, une vue 3D déjà inclinée (adresse de la page) reste comme elle est ; à plat, toujours droite
+    if (!first || !on || !this.map.getPitch()) this.map.easeTo({ pitch: on ? PITCH_3D : 0, duration: first ? 0 : 700 });
   }
 }
 
