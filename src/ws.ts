@@ -28,6 +28,8 @@ interface Conn {
   ip: string;
   ok: boolean;
   admin: boolean;
+  /** un accès en lecture au back-office : le nom de l'organisme ; '' sinon */
+  reader: string;
   app: string;
   pilot: PilotRow | null;
   sub: (SubState & { every: number; nextAt: number }) | null;
@@ -60,6 +62,7 @@ export class LiveSocket {
     api.wsCount = () => this.conns.size;
     // une clé révoquée ou une adresse bannie ne garde pas ses connexions ouvertes
     svc.onDropApp = name => { for (const c of this.conns) if (c.app === name) c.ws.close(4001, 'app-key-required'); };
+    svc.onDropReader = name => { for (const c of this.conns) if (c.reader === name) c.ws.close(4003, 'admin-required'); };
     svc.onDropIp = ip => { for (const c of this.conns) if (c.ip === ip) c.ws.close(4003, 'banned'); };
   }
 
@@ -75,7 +78,7 @@ export class LiveSocket {
   private open(ws: WebSocket, ip: string, q: URLSearchParams) {
     this.perIp.set(ip, (this.perIp.get(ip) ?? 0) + 1);
     const app = this.api.appOf(q.get('key'));
-    const c: Conn = { ws, ip, ok: app !== null, admin: false, app: app ?? '', pilot: null, sub: null, alive: true, win: 0, n: 0 };
+    const c: Conn = { ws, ip, ok: app !== null, admin: false, reader: '', app: app ?? '', pilot: null, sub: null, alive: true, win: 0, n: 0 };
     this.conns.add(c);
     const helloTimer = setTimeout(() => { if (!c.ok) ws.close(4001, 'app-key-required'); }, HELLO_MS);
     ws.on('pong', () => { c.alive = true; });
@@ -107,24 +110,27 @@ export class LiveSocket {
     const svc = this.svc;
     const op = m.op;
     if (op === 'hello') {
-      // le back-office n'a pas de clé de logiciel : son mot de passe tient lieu de clé
+      // le back-office n'a pas de clé de logiciel : son mot de passe, ou le code d'un accès en lecture, tient lieu de clé
       if (m.admin !== undefined) {
-        if (this.api.adminLocked(c.ip) || !this.api.isAdmin(m.admin, c.ip)) { this.err(c, 'admin-required'); c.ws.close(4003, 'admin-required'); return; }
-        c.admin = true; c.ok = true;
+        const who = this.api.adminLocked(c.ip) ? null : this.api.access(m.admin, c.ip);
+        if (!who) { this.err(c, 'admin-required'); c.ws.close(4003, 'admin-required'); return; }
+        if ('reader' in who) c.reader = who.reader; else c.admin = true;
+        c.ok = true;
       }
       if (!c.ok) {
         const app = this.api.appOf(m.key);
         if (app === null) { this.err(c, 'app-key-required'); c.ws.close(4001, 'app-key-required'); return; }
         c.ok = true; c.app = app;
       }
-      if (m.device !== undefined) {
+      // un accès en lecture n'envoie rien : pas de pilote derrière son code
+      if (m.device !== undefined && !c.reader) {
         c.pilot = svc.authDevice(m, { ip: c.ip });
         if (m.pilot !== undefined || m.app !== undefined) svc.updateProfile(c.pilot, m.pilot, m.app);
       }
       return this.send(c, {
         op: 'welcome', v: PROTOCOL, server: `open-paragliders-network ${VERSION}`, now: Math.floor(svc.now()), seq: svc.live.seq,
         minEvery: svc.cfg.minEvery, windowS: svc.live.windowS, retentionH: svc.cfg.retentionH, maxBatch: svc.cfg.maxBatch,
-        ...(c.pilot ? { pilot: String(c.pilot.pid) } : {}), ...(c.admin ? { admin: true } : {}),
+        ...(c.pilot ? { pilot: String(c.pilot.pid) } : {}), ...(c.admin ? { admin: true } : {}), ...(c.reader ? { reader: true } : {}),
       });
     }
     if (!c.ok) throw new HttpError(401, 'app-key-required', 'hello avec la clé du logiciel d’abord');
@@ -151,7 +157,7 @@ export class LiveSocket {
     const svc = this.svc;
     const area = parseArea(m.bbox, m.center, m.radius);
     if (area === 'invalid') throw new HttpError(400, 'bad-area', 'bbox [ouest, sud, est, nord] ou center [lat, lon] + radius (km)');
-    const base = newSub(svc, area, m.trail, m.maxAge, c.admin, m.friends);
+    const base = newSub(svc, area, m.trail, m.maxAge, c.admin, m.friends, !!c.reader);
     const every = Math.max(svc.cfg.minEvery, Math.min(300, Number(m.every) || svc.cfg.defaultEvery));
     const nowS = Math.floor(svc.now());
     const since = typeof m.since === 'number' ? m.since : null;

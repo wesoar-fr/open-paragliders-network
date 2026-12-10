@@ -13,7 +13,7 @@
     <form id="loginForm" class="card">
       <h1>Open Paragliders Network</h1>
       <p>Back-office : toutes les traces en ligne.</p>
-      <label>Mot de passe (ADMIN_TOKEN)<input id="token" type="password" autocomplete="current-password" required></label>
+      <label>Mot de passe ou code d'accès en lecture<input id="token" type="password" autocomplete="current-password" required></label>
       <button type="submit">Entrer</button>
       <p id="loginErr" class="err"></p>
     </form>
@@ -23,7 +23,8 @@
     <header>
       <h1>Open Paragliders Network</h1>
       <span id="conn" class="dot" title="Liaison en direct"></span>
-      <button id="openAdmin" class="icon" title="Logiciels, bannissements, journal">⚙</button>
+      <span id="role" class="role" hidden></span>
+      <button id="openAdmin" class="icon admin-only" title="Logiciels, bannissements, journal">⚙</button>
       <button id="toggleSide" class="icon" title="Masquer le panneau">‹</button>
     </header>
     <section id="stats" class="stats"></section>
@@ -70,7 +71,7 @@
       <div class="row">
         <label class="check"><input id="showTracks" type="checkbox" checked> Traces</label>
         <label class="check"><input id="showLabels" type="checkbox" checked> Noms</label>
-        <label class="check"><input id="showBlocked" type="checkbox"> Bloqués</label>
+        <label class="check admin-only"><input id="showBlocked" type="checkbox"> Bloqués</label>
       </div>
       <div class="row">
         <label class="check"><input id="colorAlt" type="checkbox"> Couleur selon l'altitude</label>
@@ -98,6 +99,14 @@
         <label>Nom du logiciel<input id="appName" required maxlength="40" placeholder="XCTrack"></label>
         <label>Contact<input id="appContact" maxlength="120" placeholder="dev@exemple.org"></label>
         <button type="submit">Créer une clé</button>
+      </form>
+      <h2>Accès en lecture</h2>
+      <p class="muted">Un code par organisme (une fédération…), à ouvrir sur cette page : les vols des 72 h, pilotes cachés de la carte publique compris. Ni points au sol, ni appareils, ni pilotes bloqués, aucune action.</p>
+      <ul id="readerList" class="admin-list"></ul>
+      <form id="readerForm" class="row">
+        <label>Organisme<input id="readerName" required maxlength="40" placeholder="FFVL"></label>
+        <label>Contact<input id="readerContact" maxlength="120" placeholder="contact@exemple.org"></label>
+        <button type="submit">Créer un code</button>
       </form>
       <h2>Bannissements</h2>
       <ul id="banList" class="admin-list"></ul>

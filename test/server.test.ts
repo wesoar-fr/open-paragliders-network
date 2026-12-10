@@ -407,6 +407,56 @@ test('back-office : les pilotes au sol aussi (points gnd), en direct par admin/g
   assert.equal(one.pts.length, 2);
 });
 
+test('accès en lecture (un organisme) : les vols, pilotes cachés compris ; ni sol, ni appareil, ni bloqué, ni action', async () => {
+  const h = { Authorization: `Bearer ${ADMIN}` }, t = now() - 120;
+  const air = { device: 'lecture-vol', secret: SECRET, pilot: { first: 'Vol', last: 'Caché', public: false } };
+  const gnd = { device: 'lecture-sol', secret: SECRET, pilot: { first: 'Au', last: 'Sol' } };
+  const bad = { device: 'lecture-bloque', secret: SECRET, pilot: { first: 'Bloqué' } };
+  const a = await (await post('/api/v1/points', { ...air, points: [[t, 45.5, 6.5, 2000, 10, 90, 1], [t + 1, 45.5, 6.5001, 2001, 10, 90, 1, 1]] })).json();
+  const g = await (await post('/api/v1/points', { ...gnd, points: [[t, 45.6, 6.6, 900, 0, 0, 0, 1]] })).json();
+  const b = await (await post('/api/v1/points', { ...bad, points: [[t, 45.7, 6.7, 2100, 10, 90, 1]] })).json();
+  await post(`/api/v1/admin/pilots/${b.pilot}/block`, { blocked: true }, h);
+
+  const made = await (await post('/api/v1/admin/readers', { name: 'FFVL', contact: 'contact@ffvl.test' }, h)).json();
+  assert.match(made.key, /^opr_/);
+  const rh = { Authorization: `Bearer ${made.key}` };
+  assert.equal((await (await get('/api/v1/admin/stats', rh)).json()).reader, 'FFVL');
+  const tr = await (await get(`/api/v1/admin/tracks?from=${now() - 3600}`, rh)).json();
+  assert.deepEqual(tr.pilots.find((p: any) => p.id === a.pilot)?.pts, [[t, 45.5, 6.5, 2000, 10, 90, 1]], 'en vol, caché de la carte publique : vu ; son point au sol : non');
+  assert.equal(tr.pilots.find((p: any) => p.id === g.pilot), undefined, 'au sol seulement : rien');
+  assert.equal(tr.pilots.find((p: any) => p.id === b.pilot), undefined, 'bloqué : rien');
+  const list = await (await get(`/api/v1/admin/pilots?from=${now() - 3600}`, rh)).json();
+  const row = list.pilots.find((p: any) => p.id === a.pilot);
+  assert.equal(row.n, 1);
+  assert.ok(!JSON.stringify(list).includes('lecture-'), 'aucun identifiant d’appareil');
+  assert.equal(list.pilots.find((p: any) => p.id === g.pilot || p.id === b.pilot), undefined);
+  assert.equal((await (await get(`/api/v1/admin/track/${a.pilot}?from=${now() - 3600}`, rh)).json()).pts.length, 1);
+  assert.equal((await get(`/api/v1/admin/track/${b.pilot}`, rh)).status, 404);
+  for (const path of ['ground', 'apps', 'readers', 'bans', 'audit']) assert.equal((await get(`/api/v1/admin/${path}`, rh)).status, 403, path);
+  assert.equal((await post(`/api/v1/admin/pilots/${a.pilot}/delete`, {}, rh)).status, 403);
+  assert.equal((await post('/api/v1/admin/readers', { name: 'Autre' }, rh)).status, 403);
+
+  // en direct comme le back-office, sans les bloqués
+  const ws = await client({ key: undefined, admin: made.key });
+  assert.equal(ws.welcome.reader, true);
+  ws.send({ op: 'sub', id: 4 });
+  const u = await ws.next(m => m.op === 'upd' && m.id === 4);
+  assert.ok(u.pilots.some((p: any) => p.id === a.pilot));
+  assert.equal(u.pilots.find((p: any) => p.id === b.pilot), undefined);
+
+  // retiré : refusé, et sa page ouverte coupée
+  const closed = new Promise(ok => ws.ws.once('close', ok));
+  assert.equal((await post(`/api/v1/admin/readers/${made.id}/revoke`, {}, h)).status, 200);
+  await closed;
+  assert.equal((await get('/api/v1/admin/stats', rh)).status, 401);
+  const ffvl = (await (await get('/api/v1/admin/readers', h)).json()).readers.find((r: any) => r.name === 'FFVL');
+  assert.equal(ffvl.revoked, true);
+  assert.ok(ffvl.requests >= 8 && !('hash' in ffvl));
+  const audit = (await (await get('/api/v1/admin/audit', h)).json()).audit.map((x: any) => x.action);
+  assert.ok(audit.includes('accès en lecture créé') && audit.includes('accès en lecture retiré'));
+  await post(`/api/v1/admin/pilots/${b.pilot}/block`, { blocked: false }, h);
+});
+
 test('carte publique : vols du jour sans clé, dernier vol seulement, pilote caché absent ; lien de suivi : tout l’historique', async () => {
   // à la longitude où il est midi au soleil : le jour solaire ne change pas pendant le test
   const t = now(), lon = (((12 - (t % 86400) / 3600) * 15 + 540) % 360) - 180, lat = 45.9;

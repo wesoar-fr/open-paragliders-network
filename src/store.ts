@@ -79,6 +79,17 @@ CREATE TABLE IF NOT EXISTS apps (
   requests INTEGER NOT NULL DEFAULT 0,
   points INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS readers (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  contact TEXT NOT NULL DEFAULT '',
+  hash TEXT NOT NULL UNIQUE,
+  revoked INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  rotated INTEGER NOT NULL DEFAULT 0,
+  seen INTEGER NOT NULL DEFAULT 0,
+  requests INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS bans (
   device TEXT PRIMARY KEY,
   label TEXT NOT NULL DEFAULT '',
@@ -114,6 +125,8 @@ CREATE TABLE IF NOT EXISTS meta (
 
 /** un logiciel géré au back-office */
 export interface AppRow { id: number; name: string; contact: string; note: string; hash: string; revoked: boolean; created: number; rotated: number; seen: number; requests: number; points: number }
+/** un accès en lecture au back-office, donné à un organisme (une fédération…) */
+export interface ReaderRow { id: number; name: string; contact: string; hash: string; revoked: boolean; created: number; rotated: number; seen: number; requests: number }
 export interface BanRow { device: string; label: string; reason: string; at: number }
 export interface AuditRow { t: number; ip: string; action: string; detail: string }
 /** un abonnement Web Push d'un navigateur (clés en base64url) */
@@ -253,6 +266,17 @@ export class Store {
   setAppInfo(id: number, contact: string, note: string) { this.db.prepare('UPDATE apps SET contact = ?, note = ? WHERE id = ?').run(contact, note, id); }
   deleteApp(id: number) { this.db.prepare('DELETE FROM apps WHERE id = ?').run(id); }
   appCount(name: string, requests: number, points: number, seen: number) { this.st.appCount.run(requests, points, seen, name); }
+
+  // ── accès en lecture ───────────────────────────────────────────────────────────────────────────────────────────
+
+  allReaders(): ReaderRow[] { return (this.db.prepare('SELECT * FROM readers ORDER BY name').all() as Row[]).map(r => ({ ...r, revoked: !!r.revoked }) as unknown as ReaderRow); }
+  addReader(name: string, contact: string, hash: string, now: number): number {
+    return Number(this.db.prepare('INSERT INTO readers (name, contact, hash, created) VALUES (?, ?, ?, ?)').run(name, contact, hash, now).lastInsertRowid);
+  }
+  setReaderKey(id: number, hash: string, now: number) { this.db.prepare('UPDATE readers SET hash = ?, rotated = ?, revoked = 0 WHERE id = ?').run(hash, now, id); }
+  setReaderRevoked(id: number, revoked: boolean) { this.db.prepare('UPDATE readers SET revoked = ? WHERE id = ?').run(revoked ? 1 : 0, id); }
+  deleteReader(id: number) { this.db.prepare('DELETE FROM readers WHERE id = ?').run(id); }
+  readerCount(name: string, requests: number, seen: number) { this.db.prepare('UPDATE readers SET requests = requests + ?, seen = max(seen, ?) WHERE name = ?').run(requests, seen, name); }
 
   // ── bannissements, journal ─────────────────────────────────────────────────────────────────────────────────────
 

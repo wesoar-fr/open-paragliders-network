@@ -78,13 +78,17 @@ export class Api {
   appOf(key: unknown): string | null {
     return this.svc.apps.open ? '' : this.svc.apps.check(key);
   }
-  isAdmin(token: unknown, ip: string): boolean {
+  /** qui ouvre le back-office : son mot de passe (ADMIN_TOKEN), le code d'un accès en lecture (readers.ts, nom de
+   *  l'organisme), ou personne (null, compté comme un essai raté) */
+  access(token: unknown, ip: string): { admin: true } | { reader: string } | null {
+    if (typeof token !== 'string' || !token) return null;
     const t = this.svc.cfg.adminToken;
-    if (!t || typeof token !== 'string' || !token) return false;
-    if (eq(t, token)) return true;
+    if (t && eq(t, token)) return { admin: true };
+    const reader = this.svc.readers.check(token);
+    if (reader !== null) return { reader };
     this.adminFails.hit(ip);
     this.adminFailsAll.hit('*');
-    return false;
+    return null;
   }
   adminLocked(ip: string) { return !this.adminFails.hit(ip, 0) || !this.adminFailsAll.hit('*', 0); }
 
@@ -128,9 +132,12 @@ export class Api {
     if (path.startsWith('/api/v1/admin/')) {
       if (this.adminLocked(ip)) throw new HttpError(429, 'too-many-failures', 'trop d’essais, réessayer dans une minute');
       const auth = req.headers.authorization ?? '';
-      if (!this.isAdmin(auth.startsWith('Bearer ') ? auth.slice(7) : '', ip)) throw new HttpError(401, 'admin-required');
+      const who = this.access(auth.startsWith('Bearer ') ? auth.slice(7) : '', ip);
+      if (!who) throw new HttpError(401, 'admin-required');
+      const sub = path.slice('/api/v1/admin/'.length);
       try {
-        return this.send(req, res, 200, JSON.stringify(await this.admin(req, m, path.slice('/api/v1/admin/'.length), q, ip)), { 'Content-Type': 'application/json; charset=utf-8', ...NO_CORS });
+        const out = 'reader' in who ? this.reader(m, sub, q, who.reader) : await this.admin(req, m, sub, q, ip);
+        return this.send(req, res, 200, JSON.stringify(out), { 'Content-Type': 'application/json; charset=utf-8', ...NO_CORS });
       } catch (e) {
         if (e instanceof AppError) throw new HttpError(400, e.code, e.message);
         throw e;
@@ -297,6 +304,19 @@ export class Api {
         default: { const name = svc.apps.remove(id); svc.onDropApp?.(name); note('logiciel supprimé', name); return { ok: true }; }
       }
     }
+    // les accès en lecture (un code par organisme)
+    if (path === 'readers' && m === 'GET') return svc.readers.list();
+    if (path === 'readers' && m === 'POST') { const r = svc.readers.add(await readJson(req), nowS); note('accès en lecture créé', r.name); return r; }
+    const rm = /^readers\/(\d+)\/(rotate|revoke|restore|delete)$/.exec(path);
+    if (rm && m === 'POST') {
+      const id = Number(rm[1]);
+      switch (rm[2]) {
+        case 'rotate': { const r = svc.readers.rotate(id, nowS); svc.onDropReader?.(r.name); note('code de lecture renouvelé', r.name); return r; }
+        case 'revoke': { const name = svc.readers.setRevoked(id, true); svc.onDropReader?.(name); note('accès en lecture retiré', name); return { ok: true }; }
+        case 'restore': note('accès en lecture rétabli', svc.readers.setRevoked(id, false)); return { ok: true };
+        default: { const name = svc.readers.remove(id); svc.onDropReader?.(name); note('accès en lecture supprimé', name); return { ok: true }; }
+      }
+    }
     if (path === 'bans' && m === 'GET') return { bans: svc.bans() };
     if (path === 'bans/lift' && m === 'POST') {
       const body = await readJson(req), value = String(body.value ?? '');
@@ -374,6 +394,43 @@ export class Api {
     throw new HttpError(404, 'not-found');
   }
 
+  /**
+   * le back-office en lecture seule (un organisme, readers.ts) : les vols de tout l'historique, pilotes cachés de la
+   * carte publique compris (choix de WeSoar, 10/12/2026 : « Vols + pilotes cachés »). Jamais les points au sol (privés :
+   * domicile, voiture), ni les identifiants d'appareil, ni les pilotes bloqués ; aucune action
+   */
+  private reader(m: string, path: string, q: URLSearchParams, name: string) {
+    const svc = this.svc;
+    svc.readers.count(name, Math.floor(svc.now()));
+    if (m !== 'GET') throw new HttpError(403, 'read-only', 'accès en lecture seule');
+    const shown = (pid: number) => { const p = svc.live.pilots.get(pid); return p && !p.blocked ? p : null; };
+    if (path === 'stats') return { reader: name, retentionH: svc.cfg.retentionH, memory: { live: svc.live.stats().live } };
+    if (path === 'tracks') {
+      const { from, to, step } = window(q, svc.now(), svc.cfg.retentionH);
+      const tracks = svc.store.tracks(from, to, step || Math.max(1, Math.round((to - from) / 2000)));
+      const pilots = [];
+      for (const [pid, fixes] of tracks) { const p = shown(pid); if (p) pilots.push({ id: String(pid), p: p.profile, pts: fixes.map(wire) }); }
+      return { seq: svc.live.seq, now: Math.floor(svc.now()), from, to, pilots };
+    }
+    if (path === 'pilots') {
+      const { from, to } = window(q, svc.now(), svc.cfg.retentionH);
+      const pilots = [];
+      for (const s of svc.store.stats(from, to)) {
+        const p = shown(s.pid), last = p && svc.store.lastFix(s.pid);
+        if (p) pilots.push({ id: String(s.pid), p: p.profile, n: s.n, t0: s.t0, t1: s.t1, last: last ? wire(last) : null });
+      }
+      return { pilots };
+    }
+    const tm = /^track\/(\d+)$/.exec(path);
+    if (tm) {
+      const { from, to, step } = window(q, svc.now(), svc.cfg.retentionH);
+      const p = shown(Number(tm[1]));
+      if (!p) throw new HttpError(404, 'unknown-pilot');
+      return { id: tm[1], p: p.profile, pts: thin(svc.store.track(p.pid, from, to, 500000), step).map(wire) };
+    }
+    throw new HttpError(403, 'read-only', 'accès en lecture seule');
+  }
+
   /** les fichiers des pages, lus et compressés une fois (gzip et brotli), relus quand ils changent sur le disque */
   private files = new Map<string, StaticFile>();
 
@@ -447,10 +504,11 @@ interface StaticFile { mtime: number; size: number; type: string; raw: Buffer; g
 const NO_CORS = { 'Access-Control-Allow-Origin': '', 'Access-Control-Allow-Methods': '', 'Access-Control-Allow-Headers': '', 'Access-Control-Max-Age': '' };
 
 /** un abonnement sans état (requête HTTP) */
-export function newSub(svc: Service, bbox: BBox | null, trail: unknown, maxAge: unknown, admin: boolean, friends?: unknown): SubState {
+/** `reader` : un accès en lecture au back-office, tout comme lui (full) sauf les pilotes bloqués */
+export function newSub(svc: Service, bbox: BBox | null, trail: unknown, maxAge: unknown, admin: boolean, friends?: unknown, reader = false): SubState {
   const w = svc.live.windowS;
   const n = (v: unknown, d: number) => { const x = Number(v); return v !== null && v !== undefined && v !== '' && Number.isFinite(x) ? Math.min(w, Math.max(0, x)) : d; };
-  return { bbox, trailS: n(trail, Math.min(w, svc.cfg.defaultTrailS)), maxAgeS: n(maxAge, w), cursor: svc.live.seq, known: new Map(), admin, friends: parseFriends(friends) };
+  return { bbox, trailS: n(trail, Math.min(w, svc.cfg.defaultTrailS)), maxAgeS: n(maxAge, w), cursor: svc.live.seq, known: new Map(), admin, full: admin || reader, friends: parseFriends(friends) };
 }
 
 /** période demandée : from / to (s) dans l'historique, step : un point par step s */

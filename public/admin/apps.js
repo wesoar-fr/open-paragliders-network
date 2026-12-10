@@ -1,5 +1,5 @@
-// Back-office : les logiciels connectés (clés), les bannissements, le journal des actions.
-// Une clé n'est montrée qu'à sa création : le serveur n'en garde que l'empreinte.
+// Back-office : les logiciels connectés (clés), les accès en lecture (un code par organisme), les bannissements, le
+// journal des actions. Une clé ou un code n'est montré qu'à sa création : le serveur n'en garde que l'empreinte.
 'use strict';
 
 const dateFr = t => (t ? new Date(t * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
@@ -11,13 +11,15 @@ function adminBtn(label, fn, cls = '') {
 }
 const showErr = e => { $('adminErr').textContent = e.message.replace(/^\d+ /, ''); };
 
-/** la clé, une seule fois */
-function showKey(r) {
+/** la clé (ou le code de lecture), une seule fois */
+function showKey(r, reader = false) {
   const box = $('newKey');
   box.hidden = false;
   box.replaceChildren(
-    el('b', { textContent: `Clé de ${r.name}` }),
-    el('p', { className: 'muted', textContent: 'À copier maintenant : elle ne sera plus jamais affichée.' }),
+    el('b', { textContent: reader ? `Code de lecture de ${r.name}` : `Clé de ${r.name}` }),
+    el('p', { className: 'muted', textContent: reader
+      ? `À copier maintenant : il ne sera plus jamais affiché. À donner à ${r.name} avec l'adresse ${location.origin}/admin/ (le code se tape à la place du mot de passe).`
+      : 'À copier maintenant : elle ne sera plus jamais affichée.' }),
     el('code', { textContent: r.key }),
     adminBtn('Copier', () => navigator.clipboard.writeText(r.key)));
 }
@@ -51,6 +53,27 @@ async function drawApps() {
       }, 'danger')));
     return li;
   }));
+  const { readers } = await api('/admin/readers');
+  $('readerList').replaceChildren(...(readers.length ? readers.map(r => el('li', { className: r.revoked ? 'off' : '' },
+    el('b', { textContent: r.name }),
+    el('small', { textContent: [r.revoked ? 'RETIRÉ' : 'actif', `créé ${dateFr(r.created)}`, `vu ${dateFr(r.seen)}`, `${r.requests} requêtes`, r.contact].filter(Boolean).join(' · ') }),
+    el('div', { className: 'row' },
+      adminBtn('Nouveau code', async () => {
+        if (!confirm(`Remplacer le code de ${r.name} ? L'ancien cesse de marcher tout de suite.`)) return;
+        showKey(await api(`/admin/readers/${r.id}/rotate`, { method: 'POST', body: '{}' }), true);
+        await drawApps();
+      }),
+      adminBtn(r.revoked ? 'Rétablir' : 'Retirer', async () => {
+        if (!r.revoked && !confirm(`Retirer l'accès de ${r.name} ? Ses pages ouvertes sont coupées tout de suite.`)) return;
+        await api(`/admin/readers/${r.id}/${r.revoked ? 'restore' : 'revoke'}`, { method: 'POST', body: '{}' });
+        await drawApps();
+      }, r.revoked ? '' : 'danger'),
+      adminBtn('Supprimer', async () => {
+        if (!confirm(`Supprimer l'accès de ${r.name} ? Son code est perdu définitivement.`)) return;
+        await api(`/admin/readers/${r.id}/delete`, { method: 'POST', body: '{}' });
+        await drawApps();
+      }, 'danger'))))
+    : [el('li', { className: 'muted', textContent: 'Aucun.' })]));
   const { bans } = await api('/admin/bans');
   $('banList').replaceChildren(...(bans.length ? bans.map(b => el('li', {},
     el('b', { textContent: b.label || b.value }),
@@ -70,6 +93,14 @@ $('appForm').addEventListener('submit', async e => {
   try {
     showKey(await api('/admin/apps', { method: 'POST', body: JSON.stringify({ name: $('appName').value, contact: $('appContact').value }) }));
     $('appForm').reset();
+    await drawApps();
+  } catch (err) { showErr(err); }
+});
+$('readerForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    showKey(await api('/admin/readers', { method: 'POST', body: JSON.stringify({ name: $('readerName').value, contact: $('readerContact').value }) }), true);
+    $('readerForm').reset();
     await drawApps();
   } catch (err) { showErr(err); }
 });

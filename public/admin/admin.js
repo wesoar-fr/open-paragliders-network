@@ -1,5 +1,7 @@
 // Back-office de Open Paragliders Network : toutes les traces d'une période sur une carte, filtres, suivi en direct par
-// WebSocket (abonnement « admin » au monde entier, repris avec son curseur après une coupure).
+// WebSocket (abonnement « admin » au monde entier, repris avec son curseur après une coupure). Ouverte avec le code
+// d'un accès en lecture (un organisme) : la même carte sans réglages, sans pilotes bloqués, sans points au sol, sans
+// action ; le serveur ne lui donne que cela (src/http.ts, reader).
 // Les noms et les voiles viennent des pilotes : jamais insérés en HTML, toujours en texte.
 'use strict';
 
@@ -23,10 +25,13 @@ const state = {
   ground: {},
   /** numéro du dernier point au sol reçu : le direct ne les envoie pas (privés), admin/ground?since les donne */
   gseq: null,
+  /** ouvert avec un code de lecture : le nom de l'organisme ; '' : l'administrateur */
+  reader: '',
 };
 const GROUND_EVERY = 15000;
 
 async function loadGround() {
+  if (state.reader) return;
   try {
     // en direct : aussi les points au sol arrivés depuis le dernier tour
     const live = !state.custom && state.gseq !== null, my = loading;
@@ -57,7 +62,7 @@ const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag)
 
 async function api(path, opts = {}) {
   const r = await fetch(API + path, { ...opts, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(opts.headers || {}) } });
-  if (r.status === 401) { showLogin('Mot de passe refusé.'); throw new Error('401'); }
+  if (r.status === 401) { showLogin('Mot de passe ou code refusé.'); throw new Error('401'); }
   if (r.status === 429) { showLogin('Trop d’essais : attendre une minute.'); throw new Error('429'); }
   if (!r.ok) throw new Error(`${r.status} ${(await r.json().catch(() => ({}))).message || ''}`);
   return r.json();
@@ -70,10 +75,19 @@ function showLogin(msg = '') {
   $('token').focus();
 }
 
+/** qui est entré : l'administrateur, ou un accès en lecture (s.reader, nom de l'organisme) */
+function setRole(s) {
+  state.reader = s.reader || '';
+  document.body.classList.toggle('reader', !!state.reader);
+  $('role').hidden = !state.reader;
+  $('role').textContent = state.reader ? `Lecture seule · ${state.reader}` : '';
+  if (state.reader) $('showBlocked').checked = false;
+}
+
 $('loginForm').addEventListener('submit', async e => {
   e.preventDefault();
   token = $('token').value.trim();
-  try { await api('/admin/stats'); } catch { return; }
+  try { setRole(await api('/admin/stats')); } catch { return; }
   try { sessionStorage.setItem('wsl.token', token); } catch { /* stockage fermé */ }
   $('login').hidden = true;
   start();
@@ -275,15 +289,18 @@ function renderDetail() {
   row('Trace affichée', `${p.pts.length} points depuis ${hhmm(first[0])}`);
   if (p.full) row('Trace', 'complète (pleine résolution)');
   const btn = (label, fn, cls = '') => { const b = el('button', { type: 'button', textContent: label, className: cls }); b.addEventListener('click', fn); return b; };
+  const admin = !state.reader;
   const actions = el('div', { className: 'actions' },
     btn('Centrer', () => fitTo([p])),
     btn(state.follow ? 'Ne plus suivre' : 'Suivre', () => { state.follow = !state.follow; render(); }),
     btn('Trace complète', () => loadFull(p.id)),
     btn('GPX', () => gpx(p)),
-    p.p?.status ? btn('Retirer l’état', () => clearFlag(p.id)) : null,
-    btn(p.blocked ? 'Rétablir' : 'Bannir l’appareil', () => block(p.id, !p.blocked), 'danger'),
-    btn('Bannir l’adresse 24 h', () => banIp(p.id), 'danger'),
-    btn('Effacer', () => removePilot(p.id), 'danger'));
+    ...(admin ? [
+      p.p?.status ? btn('Retirer l’état', () => clearFlag(p.id)) : null,
+      btn(p.blocked ? 'Rétablir' : 'Bannir l’appareil', () => block(p.id, !p.blocked), 'danger'),
+      btn('Bannir l’adresse 24 h', () => banIp(p.id), 'danger'),
+      btn('Effacer', () => removePilot(p.id), 'danger'),
+    ] : []));
   const close = btn('✕', () => { state.sel = null; state.follow = false; box.hidden = true; state.dirty = true; }, 'icon close');
   box.replaceChildren(close, el('h3', { textContent: nameOf(p) }), el('div', { className: 'muted', textContent: p.blocked ? 'Bloqué : invisible pour les autres, ses envois sont refusés' : '' }), dl, actions);
   box.hidden = false;
@@ -380,6 +397,7 @@ function gpx(p) {
 async function stats() {
   try {
     const s = await api('/admin/stats');
+    if (s.reader) { $('stats').replaceChildren(el('div', {}, el('b', { textContent: String(s.memory.live) }), 'en ligne (1 h)')); return; }
     const used = s.usedBytes / s.maxDbBytes;
     const cell = (v, k) => el('div', {}, el('b', { textContent: v }), k);
     const bar = el('div', { className: 'bar', title: `Base : ${mb(s.usedBytes)} sur ${mb(s.maxDbBytes)}` }, el('i'));
@@ -423,7 +441,7 @@ function connectWs() {
         merge(p, u.pts);
       }
       state.dirty = true;
-    } else if (m.op === 'err' && m.code === 'admin-required') showLogin('Mot de passe refusé.');
+    } else if (m.op === 'err' && m.code === 'admin-required') showLogin('Mot de passe ou code refusé.');
   };
   ws.onclose = () => {
     setConn(false);
@@ -474,5 +492,5 @@ $('toggleSide').addEventListener('click', () => {
   setTimeout(() => map.resize(), 250);
 });
 
-if (token) api('/admin/stats').then(() => start(), () => { /* showLogin déjà fait */ });
+if (token) api('/admin/stats').then(s => { setRole(s); start(); }, () => { /* showLogin déjà fait */ });
 else showLogin();

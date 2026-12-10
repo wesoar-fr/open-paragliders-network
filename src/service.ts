@@ -7,6 +7,7 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { statfsSync } from 'node:fs';
 import { Apps } from './apps.ts';
+import { Readers } from './readers.ts';
 import { DayMap } from './daymap.ts';
 import type { Config } from './config.ts';
 import { parseFix, wire, wireGnd, type NewFix } from './fix.ts';
@@ -94,6 +95,8 @@ export class Service {
   readonly cfg: Config;
   readonly store: Store;
   readonly apps: Apps;
+  /** les accès en lecture au back-office (readers.ts) */
+  readonly readers: Readers;
   private newDevices: RateLimiter;
   /** adresses bannies → fin ; en mémoire seulement : aucune adresse sur le disque */
   private ipBans = new Map<string, { until: number; label: string; reason: string; at: number }>();
@@ -102,11 +105,14 @@ export class Service {
   /** le pilote et son logiciel doivent être déconnectés (ws.ts) */
   onDropApp: ((name: string) => void) | null = null;
   onDropIp: ((ip: string) => void) | null = null;
+  /** un accès en lecture retiré : ses cartes ouvertes sont coupées (ws.ts) */
+  onDropReader: ((name: string) => void) | null = null;
 
   constructor(cfg: Config, store: Store) {
     this.cfg = cfg;
     this.store = store;
     this.apps = new Apps(cfg.appKeys, store);
+    this.readers = new Readers(store);
     this.newDevices = new RateLimiter(cfg.rateNewDevice);
     this.live = new Live(cfg.liveWindowMin * 60, store.maxSeq());
     for (const p of store.allPilots()) this.live.setPilot(p.pid, profileOf(p), p.pv, p.blocked);
@@ -446,6 +452,7 @@ export class Service {
     this.store.lt24Purge(nowS - 2 * 86400);
     this.store.purgeJournal(nowS - JOURNAL_S);
     this.apps.flush();
+    this.readers.flush();
     // un état dure autant que l'historique : une alerte n'est jamais retirée plus tôt sans que quelqu'un le décide
     for (const pid of this.store.oldAlerts(this.oldest())) this.apply(pid, null);
     this.lastMaintenance = { at: nowS, purged, evicted, forgotten: forgotten.length, ms: Math.round(performance.now() - t0) };

@@ -18,6 +18,10 @@ rather than in a public issue. Please do not test against a server you do not op
 - **Public map** (`/`, `GET /api/v1/map`) is public on purpose, like XContest Live: name, wing, type, position and the
   last flight of the day of each pilot, with no device, pilot secret, app or ids. A pilot whose profile says
   `public: false` is not on it; blocked pilots never are. The answer is the same for everyone for 3 s.
+- **Read-only back-office access** (one code per organisation, e.g. a federation): created, rotated and revoked from
+  the back-office like application keys (hash only, shown once; a revoked code's open pages are closed at once). With it
+  the back-office map shows flights of the whole history, pilots off the public map included, but never ground fixes,
+  device ids or blocked pilots, and no action: every other back-office route answers 403. Its requests are counted.
 - **Banned devices** stay banned after their data is erased. A banned pilot can still erase their data.
 - **Limits**: requests, device creation and WebSocket messages per client; failed back-office logins per client and in
   total; request size, decompressed size and connection count.

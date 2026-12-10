@@ -87,3 +87,6 @@ legend { color: var(--muted); font-size: 12px; padding: 0 4px; }
 .new-key { margin: 8px 0; padding: 10px; border: 2px solid var(--accent); border-radius: 8px; }
 .new-key code { display: block; margin: 6px 0; overflow-wrap: anywhere; font-size: 13px; }
 .muted { color: var(--muted); }
+/* accès en lecture (un organisme) : ni réglages, ni bloqués, ni actions */
+body.reader .admin-only { display: none !important; }
+.role { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 1px 7px; white-space: nowrap; }

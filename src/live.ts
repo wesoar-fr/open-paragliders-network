@@ -30,6 +30,8 @@ export interface SubState {
   known: Map<number, number>;
   /** back-office : les pilotes bloqués aussi */
   admin: boolean;
+  /** back-office, en entier ou en lecture : tous les pilotes et tous leurs points (ni allègement THIN, ni limite MAX_PILOTS) */
+  full?: boolean;
   /** les pilotes dits au sol déjà annoncés à cet abonné (pid → gnd envoyé) */
   gnd?: Map<number, number>;
   /** heure du dernier point envoyé de chaque pilote (pid → s) : les pilotes loin du centre moins souvent (THIN) */
@@ -71,7 +73,7 @@ function kmFromCentre(b: BBox | null, lat: number, lon: number): number {
 
 /** l'écart voulu entre deux points envoyés d'un pilote là (s ; 0 : tous) */
 export function thinGap(sub: SubState, lat: number, lon: number): number {
-  if (!sub.bbox || sub.admin) return 0;
+  if (!sub.bbox || sub.full) return 0;
   const km = kmFromCentre(sub.bbox, lat, lon);
   for (const t of THIN) if (km > t.km) return t.s;
   return 0;
@@ -305,7 +307,7 @@ export class Live {
     const trailOf = (p: LivePilot) => {
       const t = this.trail(p, nowS, sub.trailS), last = t[t.length - 1];
       sub.sent?.delete(p.pid);
-      out.set(p.pid, { id: String(p.pid), pts: thinned(sub, p.pid, t.map(wire), Math.max(sub.bbox && !sub.admin ? TRAIL_GAP : 0, last ? thinGap(sub, last.lat, last.lon) : 0)), trail: true });
+      out.set(p.pid, { id: String(p.pid), pts: thinned(sub, p.pid, t.map(wire), Math.max(sub.bbox && !sub.full ? TRAIL_GAP : 0, last ? thinGap(sub, last.lat, last.lon) : 0)), trail: true });
       sub.known.set(p.pid, -1);
     };
 
@@ -314,7 +316,7 @@ export class Live {
     //    aussitôt pour un SOS qui n'en est pas
     let added: Set<number> | null = null;
     const sosOut = () => this.notes.some(n => n.at >= since && !n.gnd && !sub.picked!.pids.has(n.pid) && this.pilots.get(n.pid)?.profile.status?.state === 'sos');
-    if (!sub.admin && (!sub.picked || nowS - sub.picked.at >= PICK_EVERY || sosOut())) {
+    if (!sub.full && (!sub.picked || nowS - sub.picked.at >= PICK_EVERY || sosOut())) {
       const was = sub.picked?.pids, cands: { pid: number; rank: number }[] = [];
       for (const p of this.pilots.values()) {
         if (!visible(p)) continue;
