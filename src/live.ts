@@ -34,8 +34,10 @@ export interface SubState {
   gnd?: Map<number, number>;
   /** heure du dernier point envoyé de chaque pilote (pid → s) : les pilotes loin du centre moins souvent (THIN) */
   sent?: Map<number, number>;
-  /** distance (km) de son NEAR_N-ième pilote le plus proche, revue toutes les NEAR_EVERY s : au-delà, moins souvent */
-  near?: { at: number; km: number };
+  /** ses amis (pid), envoyés avant les plus proches (MAX_PILOTS) */
+  friends?: Set<number>;
+  /** les MAX_PILOTS pilotes qu'il reçoit, choisis à `at` (s) */
+  picked?: { at: number; pids: Set<number> };
 }
 
 /** un point toutes les `s` secondes au plus pour un pilote à plus de `km` du centre de la zone de l'abonné : à 1000
@@ -43,10 +45,15 @@ export interface SubState {
  *  1000 pilotes en live en même temps dans les Alpes », d'accord pour envoyer moins souvent les pilotes éloignés). Les
  *  proches (risque de collision) tous, comme avant. Pas pour le back-office ni une zone qui est le monde entier */
 export const THIN: readonly { km: number; s: number }[] = [{ km: 25, s: 15 }, { km: 10, s: 5 }];
-/** au-delà de ses NEAR_N pilotes les plus proches, un point toutes les NEAR_GAP s au plus, même à moins de 10 km :
- *  l'appli n'en montre que 50 (le pilote, 09/12/2026 : « Bride l'appli à 50 pilotes affichés au maximum + 15 amis ») ;
- *  les autres restent connus, à jour toutes les 5 s, pour entrer parmi les 50 quand ils s'approchent */
-export const NEAR_N = 50, NEAR_GAP = 5, NEAR_EVERY = 10;
+/** MAX_PILOTS pilotes au plus envoyés à un abonné : ceux en SOS, puis ses amis (MAX_FRIENDS au plus, donnés à
+ *  l'abonnement), puis les plus proches du centre de sa zone (sans zone : ceux au point le plus récent). Les autres ne lui
+ *  sont pas envoyés du tout (le pilote, 10/12/2026 : « il faut que le live n'envoie jamais plus de 50 personnes de son
+ *  côté », « il faut penser à prioriser les amis » ; avant, au-delà des 50 plus proches, un point toutes les 5 s). Revus
+ *  toutes les PICK_EVERY s ; pas pour le back-office */
+export const MAX_PILOTS = 50, MAX_FRIENDS = 15, PICK_EVERY = 10;
+/** un pilote déjà envoyé compte à cette fraction de sa distance (de son âge sans zone) : deux pilotes autour du 50e rang
+ *  n'entrent et ne sortent pas à chaque fois (sa trace repart à chaque entrée) */
+const PICK_KEEP = 0.9;
 /** la trace qui arrive avec un pilote nouveau, un point toutes les TRAIL_GAP s au plus même proche : c'est du passé.
  *  Après un redémarrage du serveur, 1000 applis qui se réabonnent à la fois recevaient 760 Mo (essai du 09/12/2026) */
 export const TRAIL_GAP = 3;
@@ -67,7 +74,14 @@ export function thinGap(sub: SubState, lat: number, lon: number): number {
   if (!sub.bbox || sub.admin) return 0;
   const km = kmFromCentre(sub.bbox, lat, lon);
   for (const t of THIN) if (km > t.km) return t.s;
-  return sub.near && km > sub.near.km ? NEAR_GAP : 0;
+  return 0;
+}
+
+/** des identifiants de pilotes (« 12,34 » ou [12, "34"]) : les MAX_FRIENDS premiers valables */
+export function parseFriends(v: unknown): Set<number> | undefined {
+  const raw = Array.isArray(v) ? v : typeof v === 'string' && v ? v.split(',') : [];
+  const ids = raw.map(x => Number(typeof x === 'string' ? x.trim() : x)).filter(n => Number.isSafeInteger(n) && n > 0);
+  return ids.length ? new Set(ids.slice(0, MAX_FRIENDS)) : undefined;
 }
 
 /** les points (triés par heure) qu'il reçoit de ce pilote : un toutes les `gap` s au plus après le dernier envoyé
@@ -295,15 +309,34 @@ export class Live {
       sub.known.set(p.pid, -1);
     };
 
-    // 0. ses NEAR_N pilotes les plus proches (THIN)
-    if (sub.bbox && !sub.admin && (!sub.near || nowS - sub.near.at >= NEAR_EVERY)) {
-      const d: number[] = [];
+    // 0. les MAX_PILOTS qu'il reçoit : SOS, amis, puis les plus proches. Un pilote qui n'en est plus n'est plus suivi
+    //    (comme sorti de la zone : sa trace reviendra s'il en refait partie) ; un nouveau reçoit sa trace (2.). Revus
+    //    aussitôt pour un SOS qui n'en est pas
+    let added: Set<number> | null = null;
+    const sosOut = () => this.notes.some(n => n.at >= since && !n.gnd && !sub.picked!.pids.has(n.pid) && this.pilots.get(n.pid)?.profile.status?.state === 'sos');
+    if (!sub.admin && (!sub.picked || nowS - sub.picked.at >= PICK_EVERY || sosOut())) {
+      const was = sub.picked?.pids, cands: { pid: number; rank: number }[] = [];
       for (const p of this.pilots.values()) {
-        const last = p.track[p.track.length - 1];
-        if (last && visible(p) && fresh(last) && inBox(sub.bbox, last.lat, last.lon)) d.push(kmFromCentre(sub.bbox, last.lat, last.lon));
+        if (!visible(p)) continue;
+        const last = p.track[p.track.length - 1], s = p.profile.status, sos = s?.state === 'sos';
+        const lat = sos ? s.lat ?? last?.lat : last?.lat, lon = sos ? s.lon ?? last?.lon : last?.lon;
+        if (lat === undefined || lon === undefined || lat === null || lon === null || !inBox(sub.bbox, lat, lon) || (!sos && !fresh(last))) continue;
+        const far = sub.bbox ? kmFromCentre(sub.bbox, lat, lon) : last ? nowS - last.ts : 0;
+        cands.push({ pid: p.pid, rank: (sos ? 0 : sub.friends?.has(p.pid) ? 1 : 2) * 1e9 + far * (was?.has(p.pid) ? PICK_KEEP : 1) });
       }
-      sub.near = { at: nowS, km: d.length > NEAR_N ? d.sort((a, b) => a - b)[NEAR_N - 1] : Infinity };
+      const pids = new Set(cands.sort((a, b) => a.rank - b.rank).slice(0, MAX_PILOTS).map(c => c.pid));
+      for (const c of cands) if (!pids.has(c.pid) && sub.known.has(c.pid)) { sub.known.delete(c.pid); sub.sent?.delete(c.pid); }
+      added = new Set([...pids].filter(pid => !was?.has(pid)));
+      sub.picked = { at: nowS, pids };
     }
+    const picked = (pid: number) => !sub.picked || sub.picked.pids.has(pid);
+    /** reçu, ou il reste de la place : un pilote qui arrive entre deux choix entre aussitôt */
+    const room = (pid: number) => {
+      if (picked(pid)) return true;
+      if (sub.picked!.pids.size >= MAX_PILOTS) return false;
+      sub.picked!.pids.add(pid);
+      return true;
+    };
 
     // 1. ce qui est arrivé depuis le curseur, pilote par pilote
     for (const [pid, { wired }] of this.after(since)) {
@@ -311,8 +344,8 @@ export class Live {
       if (!p || !visible(p)) continue;
       const last = p.track[p.track.length - 1];
       if (!last) continue;
-      const inside = inBox(sub.bbox, last.lat, last.lon);
-      if (!sub.known.has(pid) && opts.infer && this.hadAt(p, since, sub, nowS)) sub.known.set(pid, -1);
+      const inside = inBox(sub.bbox, last.lat, last.lon) && (fresh(last) ? room(pid) : picked(pid));
+      if (!sub.known.has(pid) && opts.infer && picked(pid) && this.hadAt(p, since, sub, nowS)) sub.known.set(pid, -1);
       if (sub.known.has(pid)) {
         // loin : rien cette fois si son dernier point envoyé est trop récent (THIN)
         // le point qui le fait sortir de la zone part toujours : l'abonné voit où il est allé
@@ -325,10 +358,12 @@ export class Live {
 
     // 2. les pilotes de la zone qu'il ne suit pas encore ; un pilote en SOS quel que soit l'âge de son dernier point
     //    (posé, il n'envoie plus rien ; l'alerte dure autant que l'historique), à l'endroit qu'il a déclaré. Une reprise
-    //    sans état (HTTP) le redonne tant que son dernier point est trop vieux pour être déduit : quelques octets
-    if (opts.snapshot) {
-      for (const p of this.pilots.values()) {
-        if (sub.known.has(p.pid) || out.has(p.pid) || !visible(p)) continue;
+    //    sans état (HTTP) le redonne tant que son dernier point est trop vieux pour être déduit : quelques octets.
+    //    Aussi ceux qui viennent d'entrer dans ses MAX_PILOTS
+    if (opts.snapshot || added?.size) {
+      const from = opts.snapshot ? this.pilots.values() : [...added!].map(pid => this.pilots.get(pid)).filter(p => !!p);
+      for (const p of from) {
+        if (sub.known.has(p.pid) || out.has(p.pid) || !visible(p) || !picked(p.pid)) continue;
         const last = p.track[p.track.length - 1], s = p.profile.status;
         if (s?.state === 'sos') {
           const lat = s.lat ?? last?.lat, lon = s.lon ?? last?.lon;
@@ -352,9 +387,9 @@ export class Live {
       const last = p.track[p.track.length - 1], at = last ?? p.profile.status;
       if (n.gnd ? !this.gndOf(p) || sub.gnd?.get(n.pid) === p.gnd || !fresh(last) : sub.known.get(n.pid) === p.pv) continue;
       // reprise sans état : il l'avait déjà, l'état seul suffit (pas toute sa trace à chaque lecture)
-      if (!sub.known.has(n.pid) && opts.infer && this.hadAt(p, since, sub, nowS)) sub.known.set(n.pid, -1);
+      if (!sub.known.has(n.pid) && opts.infer && picked(n.pid) && this.hadAt(p, since, sub, nowS)) sub.known.set(n.pid, -1);
       if (sub.known.has(n.pid)) out.set(n.pid, { id: String(n.pid) });
-      else if (at && at.lat !== null && at.lon !== null && inBox(sub.bbox, at.lat, at.lon)) {
+      else if (at && at.lat !== null && at.lon !== null && inBox(sub.bbox, at.lat, at.lon) && picked(n.pid)) {
         if (last) trailOf(p);
         else { out.set(n.pid, { id: String(n.pid) }); sub.known.set(n.pid, -1); }
       }

@@ -13,7 +13,7 @@ import { AppData } from './appdata.ts';
 import { AppError } from './apps.ts';
 import { parseArea, wire, wireGnd, type BBox, type Fix } from './fix.ts';
 import { handleLt24 } from './lt24.ts';
-import type { SubState, Update } from './live.ts';
+import { parseFriends, type SubState, type Update } from './live.ts';
 import { HttpError, profileOf, type Service } from './service.ts';
 import { RateLimiter } from './rate.ts';
 import { thin } from './store.ts';
@@ -270,7 +270,7 @@ export class Api {
     const svc = this.svc;
     const area = parseArea(q.get('bbox') ?? undefined, q.get('center') ?? undefined, q.get('radius') ?? undefined);
     if (area === 'invalid') throw new HttpError(400, 'bad-area', 'bbox=ouest,sud,est,nord ou center=lat,lon&radius=km');
-    const sub = newSub(svc, area, q.get('trail'), q.get('maxAge'), admin);
+    const sub = newSub(svc, area, q.get('trail'), q.get('maxAge'), admin, q.get('friends'));
     const since = q.get('since');
     const nowS = Math.floor(svc.now());
     if (since !== null && since !== '' && svc.live.resumable(Number(since))) {
@@ -447,10 +447,10 @@ interface StaticFile { mtime: number; size: number; type: string; raw: Buffer; g
 const NO_CORS = { 'Access-Control-Allow-Origin': '', 'Access-Control-Allow-Methods': '', 'Access-Control-Allow-Headers': '', 'Access-Control-Max-Age': '' };
 
 /** un abonnement sans état (requête HTTP) */
-export function newSub(svc: Service, bbox: BBox | null, trail: unknown, maxAge: unknown, admin: boolean): SubState {
+export function newSub(svc: Service, bbox: BBox | null, trail: unknown, maxAge: unknown, admin: boolean, friends?: unknown): SubState {
   const w = svc.live.windowS;
   const n = (v: unknown, d: number) => { const x = Number(v); return v !== null && v !== undefined && v !== '' && Number.isFinite(x) ? Math.min(w, Math.max(0, x)) : d; };
-  return { bbox, trailS: n(trail, Math.min(w, svc.cfg.defaultTrailS)), maxAgeS: n(maxAge, w), cursor: svc.live.seq, known: new Map(), admin };
+  return { bbox, trailS: n(trail, Math.min(w, svc.cfg.defaultTrailS)), maxAgeS: n(maxAge, w), cursor: svc.live.seq, known: new Map(), admin, friends: parseFriends(friends) };
 }
 
 /** période demandée : from / to (s) dans l'historique, step : un point par step s */

@@ -192,6 +192,7 @@ GET /api/v1/live?bbox=5.5,45.2,7.0,46.4&since=123456
 | `trail` | seconds of track sent with a pilot you do not have yet (default 600, max `windowS`) |
 | `maxAge` | pilots whose last fix is older are left out (s, default `windowS`), except pilots in `sos` |
 | `since` | your cursor: only what arrived since, plus the trail of pilots new to you |
+| `friends` | up to 15 pilot ids (`12,34`), sent before the nearest ones (see « 50 pilots at most », §4) |
 
 Answer — an **update** (same shape as the WebSocket `upd`):
 
@@ -257,7 +258,7 @@ Text frames, one JSON object each, with `op`. Any request may carry an `id`, ech
 | op | fields | |
 |---|---|---|
 | `hello` | `key`, `app`, optional `device` + `secret` + `pilot` (to send fixes) | first message. Answer `welcome` |
-| `sub` | `bbox` `[w,s,e,n]` or `center` `[lat,lon]` + `radius` (km); `trail`, `maxAge` (s); `every` (s, ≥ `minEvery`, default 3); `since` (cursor) | subscribe, or change area / period on the same connection. Answer: an `upd` at once, then one every `every` s when something is new |
+| `sub` | `bbox` `[w,s,e,n]` or `center` `[lat,lon]` + `radius` (km); `trail`, `maxAge` (s); `every` (s, ≥ `minEvery`, default 3); `since` (cursor); `friends` (up to 15 pilot ids) | subscribe, or change area / period on the same connection. Answer: an `upd` at once, then one every `every` s when something is new |
 | `unsub` | | stop the updates |
 | `pts` | `pts` (fixes), optional `pilot`, `app` | upload. Answer `ack` |
 | `pilot` | `pilot`, `app` | profile change. Answer `ack` |
@@ -292,9 +293,14 @@ Text frames, one JSON object each, with `op`. Any request may carry an `id`, ech
   server keeps your cursor and the pilots you have, and only sends the trails of pilots newly in the area. Re-send it
   when you moved a quarter of the radius, not at every fix.
 - **Slow link**: the server never queues more than ~256 KB for you; it waits and then sends everything at once.
+- **50 pilots at most**: you receive at most 50 pilots of your area: those in `sos` first, then your `friends` (up
+  to 15 ids, given with `sub` or `GET /live`), then the nearest to the centre of your area (without an area, those
+  with the latest fix). The others are not sent at all. The choice is made again every 10 s (at once for a new
+  `sos`); a pilot arriving in between comes at once while there is room. A pilot who is no longer among your 50 just
+  stops coming, as if he had left your area: drop him when his last fix gets old; his trail comes again if he is back.
 - **Far pilots, fewer fixes**: pilots more than 10 km from the centre of your area come at most one fix every 5 s,
-  more than 25 km one every 15 s (their trail too). Beyond your 50 nearest pilots, one fix every 5 s at most, however
-  close. The others come with every fix, and the fix that takes a pilot out of your area always comes. The trail
+  more than 25 km one every 15 s (their trail too). The others come with every fix, and the fix that takes a pilot out
+  of your area always comes. The trail
   that comes with a pilot new to you has one fix every 3 s at most. With a thousand pilots in the Alps this keeps an update small enough for a phone.
 - Screen off / battery saving: close the socket and poll `GET /api/v1/live?since=` every 30 s, upload by HTTP. Same
   cursor, nothing lost.

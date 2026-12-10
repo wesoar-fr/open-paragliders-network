@@ -151,7 +151,7 @@ export class LiveSocket {
     const svc = this.svc;
     const area = parseArea(m.bbox, m.center, m.radius);
     if (area === 'invalid') throw new HttpError(400, 'bad-area', 'bbox [ouest, sud, est, nord] ou center [lat, lon] + radius (km)');
-    const base = newSub(svc, area, m.trail, m.maxAge, c.admin);
+    const base = newSub(svc, area, m.trail, m.maxAge, c.admin, m.friends);
     const every = Math.max(svc.cfg.minEvery, Math.min(300, Number(m.every) || svc.cfg.defaultEvery));
     const nowS = Math.floor(svc.now());
     const since = typeof m.since === 'number' ? m.since : null;
