@@ -36,10 +36,7 @@ class SiteLayer {
     this.index().then(() => this.update());
     map.on('moveend', () => this.update());
     map.on('click', e => this.click(e));
-    for (const id of SiteLayer.LAYERS) {
-      map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
-      map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
-    }
+    hoverCursor(map, SiteLayer.LAYERS, 'pointer');
   }
 
   async index() {

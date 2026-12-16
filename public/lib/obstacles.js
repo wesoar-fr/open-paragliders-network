@@ -12,6 +12,9 @@ class ObstacleLayer {
   static MIN_Z = 9;
   /** carrés lus à la fois au plus : en 3D inclinée la vue va jusqu'à l'horizon */
   static MAX_PACKS = 12;
+  /** zoom à partir duquel les petites lignes, les antennes et les éoliennes (les deux tiers des obstacles) sont données à
+   *  la carte ; dessinées à partir du 11 et du 11,5 */
+  static NEAR_Z = 10.5;
   /** carrés gardés en mémoire */
   static KEEP = 40;
   static LAYERS = ['ob-glow', 'ob-glow-pt', 'ob-minor-casing', 'ob-minor', 'ob-casing', 'ob-hv', 'ob-cable', 'ob-pt'];
@@ -31,16 +34,15 @@ class ObstacleLayer {
     this.packs = new Map();
     this.loading = new Map();
     this.idx = {};
-    this.shown = '';
     this.addImages();
     this.addLayers(opt.before);
+    /** ce que chaque source a déjà reçu : ses paquets, et ses obstacles (une ligne qui traverse des carrés est dans chacun) */
+    this.feeds = ['obstacles', 'obstacles-near'].map(src => ({ near: src !== 'obstacles', feed: sourceFeed(map, src), packs: new Set(), seen: new Set() }));
+    this.nextId = 1;
     Promise.all(['osm', 'ch'].map(s => this.index(s))).then(() => this.update());
     map.on('moveend', () => this.update());
     map.on('click', e => this.click(e));
-    for (const id of ObstacleLayer.LAYERS) {
-      map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'help'; });
-      map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
-    }
+    hoverCursor(map, ObstacleLayer.LAYERS, 'help');
   }
 
   async index(s) {
@@ -71,7 +73,7 @@ class ObstacleLayer {
     }
     // les carrés de la vue d'à présent : un paquet arrivé après un déplacement se dessine dans la nouvelle vue
     this.keys = keys;
-    this.draw(keys);
+    this.draw();
     const todo = keys.filter(k => this.packs.get(k.key)?.h !== k.h && !this.loading.has(k.key));
     if (!todo.length) return;
     // quatre à la fois, dessinés dès qu'ils arrivent
@@ -82,11 +84,11 @@ class ObstacleLayer {
         const p = this.read(k).finally(() => this.loading.delete(k.key));
         this.loading.set(k.key, p);
         await p;
-        this.drawSoon();
+        this.draw();
       }
     };
     await Promise.all([next(), next(), next(), next()]);
-    this.forget(this.keys);
+    this.forget();
   }
 
   async read(k) {
@@ -99,36 +101,37 @@ class ObstacleLayer {
     } catch { /* réseau coupé : redemandé au prochain déplacement */ }
   }
 
-  /** au-delà de KEEP carrés, les plus anciens qui ne sont plus vus sont oubliés */
-  forget(keys) {
-    const now = new Set(keys.map(k => k.key));
-    for (const key of this.packs.keys()) {
-      if (this.packs.size <= ObstacleLayer.KEEP) break;
-      if (!now.has(key)) this.packs.delete(key);
-    }
+  /** au-delà de KEEP carrés, ceux qui ne sont plus vus sont oubliés et la carte repart de ceux de la vue */
+  forget() {
+    if (this.packs.size <= ObstacleLayer.KEEP) return;
+    const now = new Set(this.keys.map(k => k.key));
+    for (const key of [...this.packs.keys()]) if (!now.has(key)) this.packs.delete(key);
+    for (const f of this.feeds) { f.feed.clear(); f.packs.clear(); f.seen.clear(); }
+    this.draw();
   }
 
-  /** les obstacles des carrés vus, chacun une fois (une ligne qui traverse des carrés est dans chacun d'eux) */
-  /** les paquets arrivés ensemble redessinés en une fois : chaque setData refait tout le découpage dans le worker de
-   *  MapLibre, un par paquet le bloquait plusieurs secondes (tuiles du fond en attente) */
-  drawSoon() {
-    if (this.drawTimer) return;
-    this.drawTimer = setTimeout(() => { this.drawTimer = 0; this.draw(this.keys); }, 400);
-  }
-
-  draw(keys) {
-    const have = keys.filter(k => this.packs.has(k.key));
-    const sig = have.map(k => k.key + k.h).join(',');
-    if (sig === this.shown) return;
-    this.shown = sig;
-    const seen = new Set(), features = [];
-    for (const k of have) for (const f of this.packs.get(k.key).features) {
-      const u = k.key.slice(0, 3) + f.properties.k + f.properties.id;
-      if (seen.has(u)) continue;
-      seen.add(u);
-      features.push(f);
+  /** donne à la carte les paquets de la vue qu'elle n'a pas encore, chaque obstacle une fois ; rien quand elle a tout */
+  draw() {
+    const near = this.map.getZoom() >= ObstacleLayer.NEAR_Z;
+    for (const f of this.feeds) {
+      if (f.near && !near) continue;
+      for (const k of this.keys) {
+        const pack = this.packs.get(k.key);
+        if (!pack || f.packs.has(k.key)) continue;
+        f.packs.add(k.key);
+        const add = [];
+        for (const o of pack.features) {
+          const P = o.properties;
+          if ((P.k === 'line' || P.k === 'mast' || P.k === 'wind') !== f.near) continue;
+          const u = k.key.slice(0, 3) + P.k + P.id;
+          if (f.seen.has(u)) continue;
+          f.seen.add(u);
+          o.id = this.nextId++;
+          add.push(o);
+        }
+        f.feed.add(add);
+      }
     }
-    this.map.getSource('obstacles')?.setData({ type: 'FeatureCollection', features });
   }
 
   static decode(pack) {
@@ -180,6 +183,7 @@ class ObstacleLayer {
       type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.2, maxzoom: 14,
       attribution: 'Obstacles © OpenStreetMap · OFAC',
     });
+    m.addSource('obstacles-near', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.2, maxzoom: 14 });
     const z = (...stops) => ['interpolate', ['linear'], ['zoom'], ...stops];
     const kind = (...k) => ['match', ['get', 'k'], k, true, false];
     const line = ['==', ['geometry-type'], 'LineString'], point = ['==', ['geometry-type'], 'Point'];
@@ -188,16 +192,16 @@ class ObstacleLayer {
     const add = l => m.addLayer({ source: 'obstacles', ...l }, before && m.getLayer(before) ? before : undefined);
     // le halo rouge : il fait sortir les obstacles du relief et des forêts, même dézoomé
     add({ id: 'ob-glow', type: 'line', filter: big, layout: round, paint: { 'line-color': '#FF2A2A', 'line-opacity': 0.32, 'line-width': z(9, 6, 14, 16), 'line-blur': z(9, 3, 14, 6) } });
-    add({ id: 'ob-glow-pt', type: 'circle', minzoom: 11, filter: point, paint: { 'circle-color': '#FF2A2A', 'circle-opacity': 0.3, 'circle-radius': z(11, 8, 14, 14), 'circle-blur': 0.35 } });
+    add({ id: 'ob-glow-pt', source: 'obstacles-near', type: 'circle', minzoom: 11, filter: point, paint: { 'circle-color': '#FF2A2A', 'circle-opacity': 0.3, 'circle-radius': z(11, 8, 14, 14), 'circle-blur': 0.35 } });
     // les petites lignes électriques (villages, fermes) : innombrables, seulement de près et sans halo
-    add({ id: 'ob-minor-casing', type: 'line', minzoom: 11.5, filter: kind('line'), layout: round, paint: { 'line-color': '#FFFFFF', 'line-opacity': 0.85, 'line-width': z(11.5, 2, 14, 4) } });
-    add({ id: 'ob-minor', type: 'line', minzoom: 11.5, filter: kind('line'), layout: round, paint: { 'line-color': '#E0001B', 'line-width': z(11.5, 0.9, 14, 1.8) } });
+    add({ id: 'ob-minor-casing', source: 'obstacles-near', type: 'line', minzoom: 11.5, filter: kind('line'), layout: round, paint: { 'line-color': '#FFFFFF', 'line-opacity': 0.85, 'line-width': z(11.5, 2, 14, 4) } });
+    add({ id: 'ob-minor', source: 'obstacles-near', type: 'line', minzoom: 11.5, filter: kind('line'), layout: round, paint: { 'line-color': '#E0001B', 'line-width': z(11.5, 0.9, 14, 1.8) } });
     // haute tension en trait plein, câbles en tirets, sur un liseré blanc
     add({ id: 'ob-casing', type: 'line', filter: big, layout: round, paint: { 'line-color': '#FFFFFF', 'line-opacity': 0.9, 'line-width': z(9, 2.6, 14, 6.5) } });
     add({ id: 'ob-hv', type: 'line', filter: ['all', line, kind('hv')], layout: round, paint: { 'line-color': '#E0001B', 'line-width': z(9, 1.4, 14, 3.4) } });
     add({ id: 'ob-cable', type: 'line', filter: ['all', line, cables], paint: { 'line-color': '#E0001B', 'line-width': z(9, 1.4, 14, 3.4), 'line-dasharray': [2.5, 1.2] } });
     add({
-      id: 'ob-pt', type: 'symbol', minzoom: 11, filter: point,
+      id: 'ob-pt', source: 'obstacles-near', type: 'symbol', minzoom: 11, filter: point,
       layout: { 'icon-image': ['concat', 'ob-', ['get', 'k']], 'icon-size': z(11, 0.7, 14, 1), 'icon-allow-overlap': true },
     });
   }

@@ -15,6 +15,10 @@ const maplibregl = await import(VENDOR + 'maplibre-gl.js');
 
 // même origine : MapLibre ouvre son worker en module directement
 maplibregl.setWorkerUrl(VENDOR + 'maplibre-gl-worker.js');
+// MapLibre n'ouvre qu'un seul worker (sauf sur Safari) : le fond, le relief, les espaces aériens et les obstacles y
+// faisaient la queue, la carte restait vide plusieurs secondes après un déplacement (le pilote, 16/12/2026 : « la carte
+// rame beaucoup »). La moitié des cœurs, trois au plus
+maplibregl.setWorkerCount(Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 4) / 2))));
 window.maplibregl = maplibregl;
 
 const load = src => new Promise((ok, ko) => {

@@ -31,8 +31,7 @@ class StationLayer {
     this.addLayers(opt.before);
     map.on('moveend', () => this.update());
     map.on('click', e => this.click(e));
-    map.on('mouseenter', 'stations', () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', 'stations', () => { map.getCanvas().style.cursor = ''; });
+    hoverCursor(map, StationLayer.LAYERS, 'pointer');
     // les mesures vieillissent : couleurs et âges redessinés chaque minute, la liste relue après REFRESH_MS
     setInterval(() => { this.draw(); this.update(); }, 60e3);
     this.update();

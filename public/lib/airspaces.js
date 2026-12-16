@@ -48,6 +48,8 @@ export class AirspaceLayer {
    *  le serveur ne sert pas plus de 8° de côté */
   static HALF_LAT = 3;
   static HALF_LON = 3.4;
+  /** zones gardées sur la carte : au-delà, elle repart de celles de la vue */
+  static KEEP = 4000;
 
   /**
    * @param map    la carte MapLibre, déjà chargée
@@ -61,6 +63,9 @@ export class AirspaceLayer {
     this.seq = 0;
     this.popup = null;
     this.addLayers(opt.before);
+    /** les zones déjà données à la carte : une nouvelle vue n'y ajoute que les siennes */
+    this.feed = sourceFeed(map, 'airspaces');
+    this.seen = new Set();
     map.on('moveend', () => this.update());
     map.on('click', e => this.click(e));
     this.update();
@@ -87,18 +92,29 @@ export class AirspaceLayer {
       const fc = await mapBusy(r.json());
       if (seq !== this.seq) return;
       this.have = b;
-      this.map.getSource('airspaces')?.setData(AirspaceLayer.dress(fc));
+      if (this.seen.size > AirspaceLayer.KEEP) { this.seen.clear(); this.feed.clear(); }
+      this.feed.add(AirspaceLayer.dress(fc, this.seen));
     } catch { /* réseau coupé : redemandé au prochain déplacement */ }
   }
 
   /** à chaque zone ce que l'appli dessine : sa couleur, tirets, pas active en ce moment, partie du sol, son texte ;
-   *  les grandes d'abord, les petites dessinées dessus */
-  static dress(fc) {
+   *  les grandes d'abord, les petites dessinées dessus (`o`, l'ordre des couches). `seen` : les zones déjà sur la carte,
+   *  laissées de côté ; les nouvelles y entrent */
+  static dress(fc, seen) {
     const now = Date.now() / 1000;
-    const feats = (fc?.features ?? []).filter(f => f?.geometry && f.properties);
+    const feats = [];
+    for (const f of fc?.features ?? []) {
+      if (!f?.geometry || !f.properties) continue;
+      const P = f.properties, c = f.geometry.coordinates?.[0] ?? [], key = [P.name, P.cls, P.type, P.lower, P.upper, P.act, P.notam, c.length, c[0], c[c.length >> 1]].join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      f.id = seen.size;
+      feats.push(f);
+    }
     const area = f => { const c = f.geometry.coordinates?.[0] ?? []; let w = 180, e = -180, s = 90, n = -90; for (const [x, y] of c) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); } return (e - w) * (n - s); };
     for (const f of feats) {
       const P = f.properties, cat = categoryOf(P.cls, P.type, P.name);
+      P.o = -area(f);
       const windows = String(P.act ?? '').split(',').filter(Boolean).map(x => x.split('/').map(Number));
       const off = P.notam === true || (windows.length > 0 && !windows.some(([a, b]) => a <= now && now < b));
       P.color = CAT_COLOR[cat] ?? CAT_COLOR.OTHER;
@@ -107,7 +123,7 @@ export class AirspaceLayer {
       P.low = P.lowerRef === 'GND' || P.lowerRef === 'AGL' || (P.lowerM !== null && P.lowerM !== undefined && Number(P.lowerM) <= 0);
       P.label = `${P.name}  ▼ ${limit(P.lower, P.lowerM, P.lowerRef)} – ▲ ${limit(P.upper, P.upperM, P.upperRef)}${P.notam === true ? (fr ? '  (activation par NOTAM)' : '  (activated by NOTAM)') : off ? (fr ? '  (inactive)' : '  (inactive)') : ''}`;
     }
-    return { type: 'FeatureCollection', features: feats.sort((a, b) => area(b) - area(a)) };
+    return feats.sort((a, b) => a.properties.o - b.properties.o);
   }
 
   addLayers(before) {
@@ -122,16 +138,17 @@ export class AirspaceLayer {
     const ign = is('ign'), low = is('low'), color = ['get', 'color'];
     // pâle dézoomé : 40 % au zoom 9, entier au zoom de vol (le bord et le texte non)
     const fade = v => ['interpolate', ['linear'], ['zoom'], 9, ['*', 0.4, v], FLY_ZOOM, v];
-    add({ id: 'asp-fill', type: 'fill', paint: { 'fill-color': color, 'fill-opacity': fade(['case', ign, 0.015, low, 0.08, 0.03]) } });
+    const order = { 'line-sort-key': ['get', 'o'] };
+    add({ id: 'asp-fill', type: 'fill', layout: { 'fill-sort-key': ['get', 'o'] }, paint: { 'fill-color': color, 'fill-opacity': fade(['case', ign, 0.015, low, 0.08, 0.03]) } });
     // la bande à l'intérieur du bord : on voit d'un coup d'œil de quel côté est la zone
-    add({ id: 'asp-band', type: 'line', layout: { 'line-join': 'round' }, paint: { 'line-color': color,
+    add({ id: 'asp-band', type: 'line', layout: { 'line-join': 'round', ...order }, paint: { 'line-color': color,
       'line-width': ['interpolate', ['linear'], ['zoom'], 7, 3, 10, 8, 13, 16], 'line-offset': ['interpolate', ['linear'], ['zoom'], 7, 1.5, 10, 4, 13, 8],
       'line-opacity': fade(['case', ign, 0.05, low, 0.32, 0.13]) } });
     const width = ['case', low, 2, 1.3], opacity = ['case', ign, 0.35, low, 1, 0.6];
     // le liseré blanc sous le bord : là où deux zones se touchent, la ligne qui les sépare reste lisible
-    add({ id: 'asp-casing', type: 'line', layout: { 'line-join': 'round' }, paint: { 'line-color': '#FFFFFF', 'line-width': ['+', width, 2.5], 'line-opacity': ['*', opacity, 0.85] } });
-    add({ id: 'asp-line', type: 'line', filter: ['!', is('dashed')], paint: { 'line-color': color, 'line-width': width, 'line-opacity': opacity } });
-    add({ id: 'asp-line-dash', type: 'line', filter: is('dashed'), paint: { 'line-color': color, 'line-width': width, 'line-opacity': opacity, 'line-dasharray': [3, 2] } });
+    add({ id: 'asp-casing', type: 'line', layout: { 'line-join': 'round', ...order }, paint: { 'line-color': '#FFFFFF', 'line-width': ['+', width, 2.5], 'line-opacity': ['*', opacity, 0.85] } });
+    add({ id: 'asp-line', type: 'line', filter: ['!', is('dashed')], layout: order, paint: { 'line-color': color, 'line-width': width, 'line-opacity': opacity } });
+    add({ id: 'asp-line-dash', type: 'line', filter: is('dashed'), layout: order, paint: { 'line-color': color, 'line-width': width, 'line-opacity': opacity, 'line-dasharray': [3, 2] } });
     add({
       id: 'asp-label', type: 'symbol', minzoom: AirspaceLayer.LABEL_Z,
       layout: { 'symbol-placement': 'line', 'symbol-spacing': 420, 'text-field': ['get', 'label'], 'text-font': FONT_B, 'text-size': MARK_TEXT, 'text-offset': [0, 1.2], 'text-max-angle': 30 },

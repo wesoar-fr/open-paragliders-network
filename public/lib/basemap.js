@@ -81,7 +81,7 @@ const NATURAL = {
     { id: 'wetland', ground: 'wetland', color: '#6F8B60', opacity: 0.45 },
     { id: 'sand', ground: 'sand', color: '#D8CCA6', opacity: 0.65 },
     { id: 'rock', ground: 'rock', color: '#AEADA9', opacity: 0.9 },
-    { id: 'wood', ground: 'wood', color: '#46653A', opacity: 0.66, soft: true },
+    { id: 'wood', ground: 'wood', color: '#46653A', opacity: 0.66 },
     { id: 'glacier', ground: 'glacier', color: '#EEF2F6', opacity: 0.92 },
   ],
   urban: ['#E0C9A0', 0.88], industry: ['#C6C1B4', 0.92], water: '#41708C', waterEdge: 'rgba(40,70,90,0.6)', waterway: '#57829E',
@@ -115,20 +115,22 @@ function baseStyle() {
   const round = { 'line-cap': 'round', 'line-join': 'round' };
   const halo = 'rgba(255,255,255,0.9)';
   const layer = (id, type, sourceLayer, rest) => ({ id, type, source: BASE, 'source-layer': sourceLayer, ...rest });
-  // une sorte de sol : celle d'OpenStreetMap à partir du zoom 8, la couverture grossière en dessous
-  const ground = (id, g, paint, type = 'fill', layout) => {
-    const k = GROUND_KINDS[g], lay = layout ? { layout } : {};
-    return [
-      ...(k.cover.length ? [layer(id + '-lc', type, 'landcover', { maxzoom: 8, filter: kindIs(...k.cover), paint, ...lay })] : []),
-      layer(id, type, 'landuse', { ...(k.cover.length ? { minzoom: 8 } : {}), filter: kindIs(...k.use), paint, ...lay }),
-    ];
-  };
-  const soft = z(9, 2, 12, 5, 14, 8, 16, 12);
-  // les lisières adoucies : une ligne floue de même couleur sur le contour, comme vue d'avion
-  const cover = glacier => v.cover.filter(c => (c.ground === 'glacier') === glacier).flatMap(c => [
-    ...ground(c.id, c.ground, { 'fill-color': c.color, 'fill-opacity': c.opacity }),
-    ...(c.soft ? ground(c.id + '-soft', c.ground, { 'line-color': c.color, 'line-opacity': c.opacity * 0.6, 'line-width': soft, 'line-blur': soft }, 'line', { 'line-join': 'round' }) : []),
-  ]);
+  // tous les sols dans un seul calque par source, dessinés dans l'ordre de la liste (fill-sort-key), l'opacité dans la
+  // couleur : le même dessin que l'appli avec un calque par sorte, mais la tuile n'est lue qu'une fois au lieu de dix.
+  // Celui d'OpenStreetMap à partir du zoom 8, la couverture grossière en dessous (landcover)
+  const rgba = (hex, o) => `rgba(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(',')},${o})`;
+  const grounds = [
+    ...v.cover.filter(c => c.ground !== 'glacier').map(c => ({ ...GROUND_KINDS[c.ground], paint: rgba(c.color, c.opacity) })),
+    // villages en beige clair, l'industrie, les voies ferrées et les carrières en gris à part
+    { use: ['residential', 'commercial', 'retail'], cover: [], paint: rgba(...v.urban) },
+    { use: ['industrial', 'railway', 'garages', 'quarry'], cover: [], paint: rgba(...v.industry) },
+    ...v.cover.filter(c => c.ground === 'glacier').map(c => ({ ...GROUND_KINDS[c.ground], paint: rgba(c.color, c.opacity) })),
+  ];
+  const ground = (id, sourceLayer, key, list, zooms) => layer(id, 'fill', sourceLayer, {
+    ...zooms, filter: kindIs(...list.flatMap(g => g[key])),
+    layout: { 'fill-sort-key': ['match', ['get', 'kind'], ...list.flatMap((g, i) => [g[key], i]), 0] },
+    paint: { 'fill-color': ['match', ['get', 'kind'], ...list.flatMap(g => [g[key], g.paint]), 'rgba(0,0,0,0)'] },
+  });
   const contour = level => ({ type: 'line', source: 'contours', 'source-layer': 'contours', filter: level ? ['>', ['get', 'level'], 0] : ['==', ['get', 'level'], 0] });
   return {
     version: 8,
@@ -148,11 +150,9 @@ function baseStyle() {
       { id: 'bg', type: 'background', paint: { 'background-color': v.bg } },
       // prés et champs en bas, alpages olive, pierre grise nue au-dessus de 2300 m, puis la neige
       { id: 'hypso', type: 'color-relief', source: 'dem', paint: { 'color-relief-color': ['interpolate', ['linear'], ['elevation'], ...v.hypso], 'color-relief-opacity': 1 } },
-      ...cover(false),
-      // villages en beige clair, l'industrie, les voies ferrées et les carrières en gris à part
-      layer('urban', 'fill', 'landuse', { filter: kindIs('residential', 'commercial', 'retail'), paint: { 'fill-color': v.urban[0], 'fill-opacity': v.urban[1] } }),
-      layer('industry', 'fill', 'landuse', { filter: kindIs('industrial', 'railway', 'garages', 'quarry'), paint: { 'fill-color': v.industry[0], 'fill-opacity': v.industry[1] } }),
-      ...cover(true),
+      ground('ground-lc', 'landcover', 'cover', grounds.filter(g => g.cover.length), { maxzoom: 8 }),
+      ground('ground-far', 'landuse', 'use', grounds.filter(g => !g.cover.length), { maxzoom: 8 }),
+      ground('ground', 'landuse', 'use', grounds, { minzoom: 8 }),
       // plusieurs lumières liées à la carte : le relief ne paraît jamais inversé et ne bouge pas quand la carte tourne
       { id: 'relief', type: 'hillshade', source: 'dem', paint: {
         'hillshade-method': 'multidirectional',
@@ -285,6 +285,69 @@ function resolveImages(map, make) {
   map.__imageMakers.push(make);
 }
 
+// ── données posées sur la carte, sans la bloquer ──────────────────────────────────────────────────────────────────────
+/** points (sommets) envoyés à la fois au plus, et l'attente la plus longue quand la carte bouge (ms) */
+const FEED_POINTS = 6000, FEED_WAIT_MS = 2000;
+/**
+ * ajoute des objets à une source geojson, par petits lots et de préférence carte immobile. Un setData renvoyait tout au
+ * moteur à chaque paquet arrivé et à chaque déplacement (le pilote, 16/12/2026 : « la carte rame beaucoup » : jusqu'à
+ * 0,4 s de blocage d'un coup, mesuré) ; ici chaque objet ne part qu'une fois, et seules ses tuiles sont refaites.
+ * Chaque objet a un `id` (nombre) unique dans sa source, qui commence vide. feed.clear() la vide.
+ */
+function sourceFeed(map, source) {
+  const queue = [];
+  let running = false, gen = 0;
+  const size = g => (g.type === 'Point' ? 1 : g.type === 'LineString' ? g.coordinates.length : g.coordinates.flat(g.type === 'MultiPolygon' ? 2 : 1).length);
+  const pause = ms => new Promise(ok => setTimeout(ok, ms));
+  async function run() {
+    running = true;
+    while (queue.length) {
+      for (const t0 = performance.now(); map.isMoving() && performance.now() - t0 < FEED_WAIT_MS;) await pause(80);
+      const add = [], g = gen;
+      for (let n = 0; queue.length && n < FEED_POINTS;) { const f = queue.shift(); n += size(f.geometry); add.push(f); }
+      const s = map.getSource(source);
+      if (!s) break;
+      if (add.length && g === gen) await s.updateData({ add });
+      await pause(16);
+    }
+    running = false;
+  }
+  return {
+    add(features) { for (const f of features) queue.push(f); if (queue.length && !running) void run(); },
+    clear() { gen++; queue.length = 0; void map.getSource(source)?.setData({ type: 'FeatureCollection', features: [] }); },
+  };
+}
+
+/** temps entre deux recherches de ce qui est sous la souris (ms) */
+const HOVER_MS = 80;
+/**
+ * le curseur au-dessus des couches `layers` ; `extra` (point) → un curseur ou '' pour ce qui n'est pas une couche (les
+ * pilotes en 3D). Une seule recherche pour toutes les couches, et aucune pendant que la carte bouge : avec un
+ * mouseenter par couche, MapLibre en faisait une vingtaine à chaque mouvement de la souris, même en glissant la carte.
+ */
+function hoverCursor(map, layers, cursor, extra) {
+  let h = map.__hover;
+  if (!h) {
+    h = map.__hover = { cursors: new Map(), extra: [] };
+    let pt = null, timer = 0;
+    const look = () => {
+      timer = 0;
+      if (!pt || map.isMoving()) return;
+      let c = h.extra.map(f => f(pt)).find(Boolean) ?? '';
+      if (!c) {
+        const ids = [...h.cursors.keys()].filter(id => map.getLayer(id));
+        const f = ids.length ? map.queryRenderedFeatures(pt, { layers: ids })[0] : null;
+        c = f ? h.cursors.get(f.layer.id) : '';
+      }
+      map.getCanvas().style.cursor = c;
+    };
+    map.on('mousemove', e => { pt = e.point; if (!timer) timer = setTimeout(look, HOVER_MS); });
+    map.on('mouseout', () => { pt = null; });
+  }
+  for (const id of layers) h.cursors.set(id, cursor);
+  if (extra) h.extra.push(extra);
+}
+
 /** le bouton 2D / 3D de la carte ; à plat d'office (le pilote, 10/12 : la 3D fait ramer les PC), la 3D seulement si
  *  on l'a choisie avec le bouton dans ce navigateur. Nouvelle clé : l'ancienne (opn.view3d) valait '1' sans qu'on ait
  *  rien choisi, puisqu'elle était écrite dès l'ouverture */
@@ -369,7 +432,7 @@ function addLoading(map) {
   const small = pill('map-busy', fr ? 'Chargement…' : 'Loading…');
   // la carte ne s'arrête pas toujours (3D, pilotes qui bougent) : « occupée » = des tuiles pas encore là, pas l'absence
   // d'idle ; le grand message part au premier dessin complet ('load'), au plus tard FIRST_MAX_MS après le premier dessin
-  let first = true, timer = 0, last = 0;
+  let first = true, timer = 0, due = 0;
   const busy = () => s.pending > 0 || !map.areTilesLoaded();
   const s = loadingState = {
     map,
@@ -389,7 +452,8 @@ function addLoading(map) {
   };
   map.once('load', ready);
   map.once('render', () => setTimeout(ready, FIRST_MAX_MS));
-  for (const ev of ['dataloading', 'data', 'idle']) map.on(ev, () => s.refresh());
-  map.on('render', () => { const t = performance.now(); if (t - last > 250) { last = t; s.refresh(); } });
+  // au plus 8 fois par seconde : chaque tuile donne plusieurs événements, et chaque lecture passe toutes les tuiles en revue
+  const soon = () => { if (!due) due = setTimeout(() => { due = 0; s.refresh(); }, 125); };
+  for (const ev of ['dataloading', 'data', 'idle', 'render']) map.on(ev, soon);
 }
 const FIRST_MAX_MS = 6000;

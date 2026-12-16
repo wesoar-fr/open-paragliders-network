@@ -164,7 +164,7 @@ $('about').addEventListener('click', e => { if (e.target === $('about')) $('abou
 
 // ── carte ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [6.5, 45.9], zoom: 7, hash: true, maxPitch: MAX_PITCH, pixelRatio: PIXEL_RATIO, attributionControl: { compact: true } });
+const map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [6.5, 45.9], zoom: 7, hash: true, maxPitch: MAX_PITCH, pixelRatio: PIXEL_RATIO, refreshExpiredTiles: false, attributionControl: { compact: true } });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
 const view3d = new View3d(), air3d = new Air3d();
 view3d.onChange = on => apply3d(on);
@@ -204,12 +204,11 @@ mapReady.then(() => {
     paint: { 'text-color': '#1d2330', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
   for (const id of ['pos', 'pos-up', 'labels', 'tails', 'sel']) {
     map.on('click', id, e => select(e.features[0].properties.id, false));
-    map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
   }
+  // en 3D le pilote en l'air d'abord
+  hoverCursor(map, ['pos', 'pos-up', 'labels', 'tails', 'sel'], 'pointer', p => (air3d.on && air3d.pick(p, false) ? 'pointer' : ''));
+  hoverCursor(map, ['clusters'], 'zoom-in');
   map.on('click', 'clusters', e => openCluster(e.features[0].properties.key));
-  map.on('mouseenter', 'clusters', () => { map.getCanvas().style.cursor = 'zoom-in'; });
-  map.on('mouseleave', 'clusters', () => { map.getCanvas().style.cursor = ''; });
   map.addLayer(air3d);
   // en 3D les pilotes sont en l'air (air3d.js) : au sol il ne reste que leur ombre
   map.on('click', e => {
@@ -217,9 +216,9 @@ mapReady.then(() => {
     const id = air3d.pick(e.point, true);
     if (id) select(id, false);
   });
-  map.on('mousemove', e => { if (air3d.on && !map.queryRenderedFeatures(e.point, { layers: ['clusters'] }).length) map.getCanvas().style.cursor = air3d.pick(e.point, false) ? 'pointer' : ''; });
-  // les groupes dépendent du zoom : refaits quand la carte s'arrête
-  map.on('moveend', () => drawPilots());
+  // les groupes dépendent du zoom entier : refaits quand la carte s'arrête à un autre zoom
+  let groupZ = NaN;
+  map.on('moveend', () => { const z = Math.floor(map.getZoom()); if (z !== groupZ) { groupZ = z; drawPilots(); } });
   apply3d(view3d.on);
 });
 
