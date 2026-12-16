@@ -65,6 +65,7 @@ const contourTiles = demSource.contourProtocolUrl({
 // l'ombrage « Lisible » du fond « Naturel » : quatre lumières basses fixes, liées à la carte (l'ombre reste sur le relief
 // quand la carte tourne). Pas d'ombre du vrai soleil : rasante le soir et nulle la nuit, elle assombrit toute la carte
 const RELIEF = {
+  direction: [270, 315, 0, 225],
   altitude: [18, 28, 18, 34],
   highlight: ['rgba(255,243,215,0.62)', 'rgba(255,243,215,0.88)', 'rgba(255,243,215,0.62)', 'rgba(255,243,215,0.30)'],
   shadow: ['rgba(14,22,36,0.80)', 'rgba(14,22,36,1)', 'rgba(14,22,36,0.80)', 'rgba(14,22,36,0.34)'],
@@ -100,6 +101,88 @@ const GROUND_KINDS = {
   glacier: { use: ['glacier'], cover: ['glacier'] },
 };
 
+/** les sols dans l'ordre du dessin, l'opacité dans la couleur */
+const rgba = (hex, o) => `rgba(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(',')},${o})`;
+const GROUNDS = [
+  ...NATURAL.cover.filter(c => c.ground !== 'glacier').map(c => ({ ...GROUND_KINDS[c.ground], paint: rgba(c.color, c.opacity) })),
+  // villages en beige clair, l'industrie, les voies ferrées et les carrières en gris à part
+  { use: ['residential', 'commercial', 'retail'], cover: [], paint: rgba(...NATURAL.urban) },
+  { use: ['industrial', 'railway', 'garages', 'quarry'], cover: [], paint: rgba(...NATURAL.industry) },
+  ...NATURAL.cover.filter(c => c.ground === 'glacier').map(c => ({ ...GROUND_KINDS[c.ground], paint: rgba(c.color, c.opacity) })),
+];
+
+// ── le fond en images ─────────────────────────────────────────────────────────────────────────────────────────────────
+// Teintes d'altitude, sols et ombrage faits une fois par tuile dans ground-worker.js et gardés sur le disque du navigateur.
+// Un navigateur sans OffscreenCanvas garde les calques redessinés à chaque image.
+/** à changer quand le dessin du fond change (couleurs, ombrage, sols) : les images gardées sont refaites */
+const FOND_CACHE = 'opn-fond-1';
+const FOND_MAXZOOM = 14;
+/** une tuile du fond au même zoom que celles des routes (la partie entière du zoom), pour lire les mêmes tuiles : une
+ *  source d'images prend le zoom arrondi, √2 le décale d'un demi */
+const FOND_TILE = 512 * Math.SQRT2;
+const fond = (() => {
+  try { if (typeof OffscreenCanvas !== 'function' || !new OffscreenCanvas(1, 1).getContext('2d')) return null; } catch { return null; }
+  const nums = c => c[0] === '#' ? [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)) : c.match(/[\d.]+/g).map(Number);
+  const near = GROUNDS.map(g => ({ layer: 'landuse', kinds: g.use, color: g.paint }));
+  const far = [...GROUNDS.filter(g => g.cover.length).map(g => ({ layer: 'landcover', kinds: g.cover, color: g.paint })), ...GROUNDS.filter(g => !g.cover.length).map(g => ({ layer: 'landuse', kinds: g.use, color: g.paint }))];
+  const cfg = {
+    cache: FOND_CACHE, dem: DEM_URL, demMax: DEM_MAXZOOM, tiles: BASE_TILES, bg: NATURAL.bg, grounds: { near, far },
+    hypso: NATURAL.hypso.map(v => (typeof v === 'string' ? nums(v) : v)),
+    lights: RELIEF.direction.map((direction, i) => ({ direction, altitude: RELIEF.altitude[i], highlight: nums(RELIEF.highlight[i]), shadow: nums(RELIEF.shadow[i]) })),
+  };
+  const waiting = new Map();
+  let id = 0;
+  const workers = Array.from({ length: (navigator.hardwareConcurrency || 4) > 4 ? 2 : 1 }, () => {
+    const w = new Worker('/lib/ground-worker.js');
+    w.onmessage = e => { const p = waiting.get(e.data.id); if (!p) { e.data.bitmap?.close(); return; } waiting.delete(e.data.id); if (e.data.error) p.ko(new Error(e.data.error)); else p.ok(e.data.bitmap); };
+    // un worker qui ne démarre pas : ses tuiles sont rendues en erreur au lieu de se faire attendre sans fin
+    w.onerror = () => { for (const [n, p] of waiting) if (p.w === w) { waiting.delete(n); p.ko(new Error('fond')); } };
+    w.postMessage({ cfg });
+    return w;
+  });
+  /** deux tuiles côte à côte sur deux workers, la même toujours sur le même : son relief y est déjà lu */
+  const ask = (z, x, y, warm, signal) => new Promise((ok, ko) => {
+    const w = workers[(x + y) % workers.length], n = ++id;
+    waiting.set(n, { ok, ko, w });
+    signal?.addEventListener('abort', () => { if (waiting.delete(n)) { w.postMessage({ drop: n }); ko(signal.reason ?? new DOMException('', 'AbortError')); } });
+    w.postMessage({ id: n, z, x, y, warm });
+  });
+  maplibregl.addProtocol('fond', async (p, ac) => {
+    const [z, x, y] = p.url.slice(7).split('/').map(Number);
+    return { data: await ask(z, x, y, false, ac.signal) };
+  });
+  return { ask };
+})();
+
+/** tuiles préparées d'avance, carte immobile : le zoom suivant et le précédent autour du centre, pour que le premier coup
+ *  de molette trouve sa carte déjà faite. Pas quand le navigateur demande d'économiser les données */
+const WARM_MS = 600, WARM_KEEP = 4000;
+function warmFond(map) {
+  if (!fond || navigator.connection?.saveData) return;
+  const done = new Set();
+  let timer = 0;
+  map.on('movestart', () => clearTimeout(timer));
+  map.on('idle', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (document.hidden || map.isMoving()) return;
+      const c = map.getCenter(), z0 = Math.floor(map.getZoom()), s = Math.sin(c.lat * Math.PI / 180);
+      const mx = (c.lng + 180) / 360, my = 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI);
+      if (done.size > WARM_KEEP) done.clear();
+      for (const z of [z0 + 1, z0 - 1]) {
+        if (z < 0 || z > FOND_MAXZOOM) continue;
+        const n = 2 ** z, x0 = Math.round(mx * n) - 1, y0 = Math.round(my * n) - 1;
+        for (const [x, y] of [[x0, y0], [x0 + 1, y0], [x0, y0 + 1], [x0 + 1, y0 + 1]]) {
+          const k = `${z}/${x}/${y}`;
+          if (x < 0 || y < 0 || x >= n || y >= n || done.has(k)) continue;
+          done.add(k);
+          fond.ask(z, x, y, true).catch(() => done.delete(k));
+        }
+      }
+    }, WARM_MS);
+  });
+}
+
 function baseStyle() {
   const v = NATURAL;
   const z = (...stops) => ['interpolate', ['exponential', 1.5], ['zoom'], ...stops];
@@ -115,17 +198,9 @@ function baseStyle() {
   const round = { 'line-cap': 'round', 'line-join': 'round' };
   const halo = 'rgba(255,255,255,0.9)';
   const layer = (id, type, sourceLayer, rest) => ({ id, type, source: BASE, 'source-layer': sourceLayer, ...rest });
-  // tous les sols dans un seul calque par source, dessinés dans l'ordre de la liste (fill-sort-key), l'opacité dans la
-  // couleur : le même dessin que l'appli avec un calque par sorte, mais la tuile n'est lue qu'une fois au lieu de dix.
-  // Celui d'OpenStreetMap à partir du zoom 8, la couverture grossière en dessous (landcover)
-  const rgba = (hex, o) => `rgba(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(',')},${o})`;
-  const grounds = [
-    ...v.cover.filter(c => c.ground !== 'glacier').map(c => ({ ...GROUND_KINDS[c.ground], paint: rgba(c.color, c.opacity) })),
-    // villages en beige clair, l'industrie, les voies ferrées et les carrières en gris à part
-    { use: ['residential', 'commercial', 'retail'], cover: [], paint: rgba(...v.urban) },
-    { use: ['industrial', 'railway', 'garages', 'quarry'], cover: [], paint: rgba(...v.industry) },
-    ...v.cover.filter(c => c.ground === 'glacier').map(c => ({ ...GROUND_KINDS[c.ground], paint: rgba(c.color, c.opacity) })),
-  ];
+  // sans le fond en images : tous les sols dans un seul calque par source, dessinés dans l'ordre de la liste
+  // (fill-sort-key). Celui d'OpenStreetMap à partir du zoom 8, la couverture grossière en dessous (landcover)
+  const grounds = GROUNDS;
   const ground = (id, sourceLayer, key, list, zooms) => layer(id, 'fill', sourceLayer, {
     ...zooms, filter: kindIs(...list.flatMap(g => g[key])),
     layout: { 'fill-sort-key': ['match', ['get', 'kind'], ...list.flatMap((g, i) => [g[key], i]), 0] },
@@ -140,6 +215,7 @@ function baseStyle() {
       dem: { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: DEM_TILE, maxzoom: DEM_MAXZOOM, attribution: DEM_CREDIT },
       'dem-3d': { type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium', tileSize: DEM_TILE, maxzoom: DEM_3D_MAXZOOM },
       contours: { type: 'vector', tiles: [contourTiles], maxzoom: 15 },
+      ...(fond ? { fond: { type: 'raster', tiles: ['fond://{z}/{x}/{y}'], tileSize: FOND_TILE, maxzoom: FOND_MAXZOOM, attribution: DEM_CREDIT } } : {}),
     },
     // brume et ciel de la vue 3D : ils donnent la profondeur aux crêtes lointaines
     sky: {
@@ -148,6 +224,7 @@ function baseStyle() {
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': v.bg } },
+      ...(fond ? [{ id: 'fond', type: 'raster', source: 'fond', paint: { 'raster-fade-duration': 0 } }] : [
       // prés et champs en bas, alpages olive, pierre grise nue au-dessus de 2300 m, puis la neige
       { id: 'hypso', type: 'color-relief', source: 'dem', paint: { 'color-relief-color': ['interpolate', ['linear'], ['elevation'], ...v.hypso], 'color-relief-opacity': 1 } },
       ground('ground-lc', 'landcover', 'cover', grounds.filter(g => g.cover.length), { maxzoom: 8 }),
@@ -157,12 +234,13 @@ function baseStyle() {
       { id: 'relief', type: 'hillshade', source: 'dem', paint: {
         'hillshade-method': 'multidirectional',
         'hillshade-illumination-anchor': 'map',
-        'hillshade-illumination-direction': [270, 315, 0, 225],
+        'hillshade-illumination-direction': RELIEF.direction,
         'hillshade-illumination-altitude': RELIEF.altitude,
         'hillshade-highlight-color': RELIEF.highlight,
         'hillshade-shadow-color': RELIEF.shadow,
         'hillshade-exaggeration': 1,
       } },
+      ]),
       layer('water', 'fill', 'water', { filter: polygons, paint: { 'fill-color': v.water } }),
       layer('water-edge', 'line', 'water', { filter: polygons, paint: { 'line-color': v.waterEdge, 'line-width': 0.7 } }),
       layer('waterway', 'line', 'water', { filter: lines, paint: { 'line-color': v.waterway, 'line-opacity': zoomedOutFade(), 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 14, 2] } }),
@@ -267,6 +345,7 @@ for (const [cls, color] of Object.entries(WS_COLORS)) MAP_ICONS['ws-' + cls] = (
 });
 function addMapImages(map) {
   addLoading(map);
+  warmFond(map);
   resolveImages(map, id => {
     const make = MAP_ICONS[id];
     if (make && !map.hasImage(id)) map.addImage(id, make(), { pixelRatio: MAP_ICON_PR });

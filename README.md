@@ -126,7 +126,7 @@ src/ws.ts        WebSocket
 src/lt24.ts      LiveTrack24
 public/live/     carte publique du jour (servie à /)
 public/admin/    carte du back-office
-public/lib/      partagé : basemap.js (fond et relief), air3d.js (pilotes en l'air en 3D), xc.js (distances, triangles,
+public/lib/      partagé : basemap.js (fond et relief), ground-worker.js (le fond fait en images, gardées par le navigateur), air3d.js (pilotes en l'air en 3D), xc.js (distances, triangles,
                  points XContest / CFD), flights.js (découpage en vols), obstacles.js, sites.js, stations.js et airspaces.js
                  (obstacles, décollages et atterrissages, balises météo, espaces aériens), ground.js (hauteur du sol sous un pilote) ; xc.js et flights.js servent aussi au serveur
 public/track/    page d'un lien de suivi

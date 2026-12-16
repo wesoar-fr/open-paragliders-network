@@ -8,13 +8,15 @@
 'use strict';
 
 class ObstacleLayer {
-  /** zoom à partir duquel les obstacles sont lus et dessinés (un carré de 1° pèse 100 à 200 ko compressé) */
-  static MIN_Z = 9;
+  /** zoom à partir duquel les obstacles sont lus et dessinés : de près seulement, une vue d'une vingtaine de km de large
+   *  (le pilote, 16/12/2026 : « affiche les obstacles que quand pas mal zoomé »). Plus loin ils couvraient la carte de
+   *  rouge et la ralentissaient */
+  static MIN_Z = 12;
   /** carrés lus à la fois au plus : en 3D inclinée la vue va jusqu'à l'horizon */
   static MAX_PACKS = 12;
   /** zoom à partir duquel les petites lignes, les antennes et les éoliennes (les deux tiers des obstacles) sont données à
-   *  la carte ; dessinées à partir du 11 et du 11,5 */
-  static NEAR_Z = 10.5;
+   *  la carte et dessinées */
+  static NEAR_Z = 12.5;
   /** carrés gardés en mémoire */
   static KEEP = 40;
   static LAYERS = ['ob-glow', 'ob-glow-pt', 'ob-minor-casing', 'ob-minor', 'ob-casing', 'ob-hv', 'ob-cable', 'ob-pt'];
@@ -189,19 +191,19 @@ class ObstacleLayer {
     const line = ['==', ['geometry-type'], 'LineString'], point = ['==', ['geometry-type'], 'Point'];
     const big = ['all', line, kind('hv', 'lift', 'goods', 'zip')], cables = kind('lift', 'goods', 'zip');
     const round = { 'line-cap': 'round', 'line-join': 'round' };
-    const add = l => m.addLayer({ source: 'obstacles', ...l }, before && m.getLayer(before) ? before : undefined);
-    // le halo rouge : il fait sortir les obstacles du relief et des forêts, même dézoomé
+    const add = l => m.addLayer({ source: 'obstacles', minzoom: ObstacleLayer.MIN_Z, ...l }, before && m.getLayer(before) ? before : undefined);
+    // le halo rouge : il fait sortir les obstacles du relief et des forêts
     add({ id: 'ob-glow', type: 'line', filter: big, layout: round, paint: { 'line-color': '#FF2A2A', 'line-opacity': 0.32, 'line-width': z(9, 6, 14, 16), 'line-blur': z(9, 3, 14, 6) } });
-    add({ id: 'ob-glow-pt', source: 'obstacles-near', type: 'circle', minzoom: 11, filter: point, paint: { 'circle-color': '#FF2A2A', 'circle-opacity': 0.3, 'circle-radius': z(11, 8, 14, 14), 'circle-blur': 0.35 } });
+    add({ id: 'ob-glow-pt', source: 'obstacles-near', type: 'circle', minzoom: ObstacleLayer.NEAR_Z, filter: point, paint: { 'circle-color': '#FF2A2A', 'circle-opacity': 0.3, 'circle-radius': z(11, 8, 14, 14), 'circle-blur': 0.35 } });
     // les petites lignes électriques (villages, fermes) : innombrables, seulement de près et sans halo
-    add({ id: 'ob-minor-casing', source: 'obstacles-near', type: 'line', minzoom: 11.5, filter: kind('line'), layout: round, paint: { 'line-color': '#FFFFFF', 'line-opacity': 0.85, 'line-width': z(11.5, 2, 14, 4) } });
-    add({ id: 'ob-minor', source: 'obstacles-near', type: 'line', minzoom: 11.5, filter: kind('line'), layout: round, paint: { 'line-color': '#E0001B', 'line-width': z(11.5, 0.9, 14, 1.8) } });
+    add({ id: 'ob-minor-casing', source: 'obstacles-near', type: 'line', minzoom: ObstacleLayer.NEAR_Z, filter: kind('line'), layout: round, paint: { 'line-color': '#FFFFFF', 'line-opacity': 0.85, 'line-width': z(11.5, 2, 14, 4) } });
+    add({ id: 'ob-minor', source: 'obstacles-near', type: 'line', minzoom: ObstacleLayer.NEAR_Z, filter: kind('line'), layout: round, paint: { 'line-color': '#E0001B', 'line-width': z(11.5, 0.9, 14, 1.8) } });
     // haute tension en trait plein, câbles en tirets, sur un liseré blanc
     add({ id: 'ob-casing', type: 'line', filter: big, layout: round, paint: { 'line-color': '#FFFFFF', 'line-opacity': 0.9, 'line-width': z(9, 2.6, 14, 6.5) } });
     add({ id: 'ob-hv', type: 'line', filter: ['all', line, kind('hv')], layout: round, paint: { 'line-color': '#E0001B', 'line-width': z(9, 1.4, 14, 3.4) } });
     add({ id: 'ob-cable', type: 'line', filter: ['all', line, cables], paint: { 'line-color': '#E0001B', 'line-width': z(9, 1.4, 14, 3.4), 'line-dasharray': [2.5, 1.2] } });
     add({
-      id: 'ob-pt', source: 'obstacles-near', type: 'symbol', minzoom: 11, filter: point,
+      id: 'ob-pt', source: 'obstacles-near', type: 'symbol', minzoom: ObstacleLayer.NEAR_Z, filter: point,
       layout: { 'icon-image': ['concat', 'ob-', ['get', 'k']], 'icon-size': z(11, 0.7, 14, 1), 'icon-allow-overlap': true },
     });
   }
