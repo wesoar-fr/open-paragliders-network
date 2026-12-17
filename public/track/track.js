@@ -1,6 +1,6 @@
 // La page d'un lien de suivi : la position et la trace d'un pilote, pour ses proches. Le jeton est dans l'adresse.
 // Toute la trace que le serveur garde, découpée en vols (le dernier choisi, les autres en léger), avec la distance de
-// chacun ; relief en 3D avec le pilote à son altitude. Toutes les 5 s les points nouveaux ; toutes les 5 min la trace
+// chacun ; à plat seulement (le pilote, 17/12 : « on reste sur de la 2D sur le site »). Toutes les 5 s les points nouveaux ; toutes les 5 min la trace
 // entière, qui comble ce que le pilote a envoyé en retard après une coupure du réseau.
 
 import { pilotKind, splitFlights } from '/lib/flights.js';
@@ -21,13 +21,12 @@ const SEL = '#0047ff', OTHER = '#7b8db8';
 $('lAlt').textContent = T.alt; $('lAgl').textContent = T.agl; $('lSpd').textContent = T.spd; $('lVz').textContent = T.vz; $('lKm').textContent = T.km; $('maps').textContent = T.maps;
 $('lFlights').textContent = T.flights;
 
-const map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [6.1, 45.9], zoom: 5, maxPitch: MAX_PITCH, pixelRatio: PIXEL_RATIO, attributionControl: { compact: true } });
-map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+const map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [6.1, 45.9], zoom: 5, maxPitch: 0, dragRotate: false, pitchWithRotate: false, touchPitch: false, pixelRatio: PIXEL_RATIO, attributionControl: { compact: true } });
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+map.touchZoomRotate.disableRotation();
+map.keyboard.disableRotation();
 addMapImages(map);
-const view3d = new View3d(), air3d = new Air3d();
-view3d.onChange = on => { air3d.setOn(!!on); draw(); };
-map.addControl(view3d, 'top-right');
-// le pilote en 2D : son icône (icons.js), l'aile tournée vers sa route, à pied ou en voiture droit à l'écran
+// le pilote : son icône (icons.js), l'aile tournée vers sa route, à pied ou en voiture droit à l'écran
 const dot = el('div', { className: 'pilot-icon' });
 const marker = new maplibregl.Marker({ element: dot });
 const COLOR = 'hsl(224 100% 50%)';
@@ -104,20 +103,11 @@ function draw() {
   const tailFrom = flights.length ? flights[flights.length - 1].i1 : 0;
   if (tailFrom < pts.length - 1) feats.push({ type: 'Feature', properties: { color: OTHER, w: 2 }, geometry: { type: 'LineString', coordinates: pts.slice(tailFrom).map(p => [p[2], p[1]]) } });
   map.getSource('track').setData({ type: 'FeatureCollection', features: feats });
-  const on3d = air3d.on;
-  map.setPaintProperty('track', 'line-opacity', on3d ? 0.3 : 1);
-  map.setPaintProperty('track-case', 'line-opacity', on3d ? 0 : 0.7);
-  // en 3D, le pilote est toujours là où il est : au sol sans vol gardé, ou un vol passé choisi, sa position du moment
-  // en plus (avant, rien du tout en 3D tant qu'il n'avait pas volé)
-  const items = [], current = f && sel === flights.length - 1;
   const icon = pilotIcon(kind, ptype, COLOR, true), rot = iconRotation(kind, last[5]);
-  if (f) items.push({ id: 'p', color: COLOR, sel: true, old: !current || age > FRESH_S, label: current ? who ?? '' : '', pts: current ? pts.slice(f.i0) : pts.slice(f.i0, f.i1 + 1), ...(current ? { icon, rot } : {}) });
-  if (!current) items.push({ id: 'now', color: COLOR, sel: true, old: age > FRESH_S, label: who ?? '', pts: pts.slice(tailFrom), icon, rot });
-  air3d.setData(items, true, null);
   if (dot.firstChild !== icon) dot.replaceChildren(icon);
   dot.style.opacity = age > FRESH_S ? '0.6' : '1';
   marker.setLngLat([last[2], last[1]]).setRotation(rot ?? 0).setRotationAlignment(rot === null ? 'viewport' : 'map').setPitchAlignment(rot === null ? 'viewport' : 'map');
-  if (on3d) marker.remove(); else marker.addTo(map);
+  marker.addTo(map);
   if (!placed) {
     placed = true;
     if (f) fitFlight(0); else map.jumpTo({ center: [last[2], last[1]], zoom: 12 });
@@ -144,7 +134,7 @@ async function tick() {
       drawFlag(null);
       document.title = T.title;
       document.dispatchEvent(new CustomEvent('pilot', { detail: { name: '', gone: true } }));
-      if (loaded) { map.getSource('track').setData({ type: 'FeatureCollection', features: [] }); air3d.setData([], true, null); }
+      if (loaded) { map.getSource('track').setData({ type: 'FeatureCollection', features: [] }); }
       map.jumpTo({ center: [6.1, 45.9], zoom: 5 });
       setTimeout(tick, 5000);
       return;
@@ -174,9 +164,8 @@ async function tick() {
   setTimeout(tick, 5000);
 }
 
-/** un clic sur le pilote (son icône en 2D, en l'air en 3D) ou sur son état n'est pas pour les obstacles */
+/** un clic sur le pilote (son icône) ou sur son état n'est pas pour les obstacles */
 function onPilot(p) {
-  if (air3d.on) return !!air3d.pick(p, true);
   const near = m => { if (!m.getElement().isConnected) return false; const q = map.project(m.getLngLat()); return Math.hypot(q.x - p.x, q.y - p.y) < 20; };
   return near(marker) || near(flagMark);
 }
@@ -192,8 +181,6 @@ map.once('style.load', () => {
   map.addSource('track', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'track-case', type: 'line', source: 'track', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['+', ['get', 'w'], 3], 'line-opacity': 0.7 } });
   map.addLayer({ id: 'track', type: 'line', source: 'track', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'w'] } });
-  map.addLayer(air3d);
-  air3d.setOn(view3d.on);
   loaded = true;
   draw();
 });

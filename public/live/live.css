@@ -79,7 +79,6 @@ label > select { margin-top: 2px; color: var(--fg); }
 .about a { color: var(--accent); }
 .about .close { position: absolute; right: 10px; top: 10px; }
 
-.view3d { font-weight: 700; font-size: 12px; color: #1d2330; }
 
 @media (max-width: 700px) {
   body { flex-direction: column-reverse; }

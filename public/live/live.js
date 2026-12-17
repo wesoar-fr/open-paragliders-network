@@ -1,6 +1,7 @@
 // La carte publique : les pilotes du jour avec leur distance et le triangle qu'ils feraient s'ils bouclaient, groupés
 // quand ils sont trop serrés pour être lus. Un pilote choisi montre tout son dernier vol, ses triangles bouclés selon la
-// règle de fermeture choisie, et où il bouclerait son triangle. Relief en 3D avec les pilotes à leur altitude.
+// règle de fermeture choisie, et où il bouclerait son triangle. À plat seulement, ni 3D ni inclinaison (le pilote, 17/12 :
+// « on reste sur de la 2D sur le site »).
 // Les noms viennent des pilotes : toujours en texte (textContent, canvas), jamais en HTML.
 
 import { LEAGUES, circle, closingZone, leagueScore, scoreFlight } from '/lib/xc.js';
@@ -148,7 +149,7 @@ about('');
 fetch('/api/v1').then(r => r.json()).then(d => {
   about(d.contact, d.legal, d.privacy);
   // un clic sur un pilote reste pour lui
-  const busy = p => map.queryRenderedFeatures(p, { layers: ['pos', 'pos-up', 'labels', 'tails', 'sel', 'clusters'] }).length > 0 || (air3d.on && !!air3d.pick(p, true));
+  const busy = p => map.queryRenderedFeatures(p, { layers: ['pos', 'pos-up', 'labels', 'tails', 'sel', 'clusters'] }).length > 0;
   // les espaces aériens (airspaces.js), sous les obstacles
   if (d.airspaces === true) mapReady.then(() => new AirspaceLayer(map, { before: 'zone-fill', busy }));
   // les obstacles (obstacles.js), sous les pilotes et leurs traces
@@ -164,11 +165,13 @@ $('about').addEventListener('click', e => { if (e.target === $('about')) $('abou
 
 // ── carte ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [6.5, 45.9], zoom: 7, hash: true, maxPitch: MAX_PITCH, pixelRatio: PIXEL_RATIO, refreshExpiredTiles: false, attributionControl: { compact: true } });
-map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
-const view3d = new View3d(), air3d = new Air3d();
-view3d.onChange = on => apply3d(on);
-map.addControl(view3d, 'top-right');
+// une adresse d'avant avec rotation et inclinaison (#zoom/lat/lon/rotation/inclinaison) : MapLibre la refuse à plat et
+// repartait de la vue d'origine ; on garde l'endroit et le zoom
+if (location.hash.split('/').length > 3) history.replaceState(null, '', location.pathname + location.search + location.hash.split('/').slice(0, 3).join('/'));
+const map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [6.5, 45.9], zoom: 7, hash: true, maxPitch: 0, dragRotate: false, pitchWithRotate: false, touchPitch: false, pixelRatio: PIXEL_RATIO, refreshExpiredTiles: false, attributionControl: { compact: true } });
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+map.touchZoomRotate.disableRotation();
+map.keyboard.disableRotation();
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 addPilotImages(map);
 addMapImages(map);
@@ -205,36 +208,14 @@ mapReady.then(() => {
   for (const id of ['pos', 'pos-up', 'labels', 'tails', 'sel']) {
     map.on('click', id, e => select(e.features[0].properties.id, false));
   }
-  // en 3D le pilote en l'air d'abord
-  hoverCursor(map, ['pos', 'pos-up', 'labels', 'tails', 'sel'], 'pointer', p => (air3d.on && air3d.pick(p, false) ? 'pointer' : ''));
+  hoverCursor(map, ['pos', 'pos-up', 'labels', 'tails', 'sel'], 'pointer');
   hoverCursor(map, ['clusters'], 'zoom-in');
   map.on('click', 'clusters', e => openCluster(e.features[0].properties.key));
-  map.addLayer(air3d);
-  // en 3D les pilotes sont en l'air (air3d.js) : au sol il ne reste que leur ombre
-  map.on('click', e => {
-    if (!air3d.on || map.queryRenderedFeatures(e.point, { layers: ['clusters'] }).length) return;
-    const id = air3d.pick(e.point, true);
-    if (id) select(id, false);
-  });
   // les groupes dépendent du zoom entier : refaits quand la carte s'arrête à un autre zoom
   let groupZ = NaN;
   map.on('moveend', () => { const z = Math.floor(map.getZoom()); if (z !== groupZ) { groupZ = z; drawPilots(); } });
-  apply3d(view3d.on);
-});
-
-/** les couches posées au sol selon la vue */
-function apply3d(on) {
-  air3d.setOn(!!on);
-  if (!map.getLayer('pos')) return;
-  map.setLayoutProperty('labels', 'visibility', on ? 'none' : 'visible');
-  map.setPaintProperty('tails', 'line-opacity', on ? 0.2 : 0.85);
-  map.setPaintProperty('sel', 'line-opacity', on ? 0.25 : 1);
-  map.setPaintProperty('sel-case', 'line-opacity', on ? 0 : 0.8);
-  // en 3D l'icône est en l'air (air3d.js) : au sol il ne reste que son ombre
-  for (const id of ['pos', 'pos-up']) map.setPaintProperty(id, 'icon-opacity', on ? 0.25 : ['case', ['get', 'down'], 0.55, 1]);
-  map.setPaintProperty('sos-ring', 'circle-stroke-opacity', on ? 0.3 : 1);
   drawPilots();
-}
+});
 
 // ── données ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -377,11 +358,6 @@ function drawPilots() {
   map.getSource('pos').setData({ type: 'FeatureCollection', features: feats });
   const lines = g.singles.filter(p => state.tails.has(p.id) && p.tail?.length > 1 && p.id !== sel).map(p => ({ type: 'Feature', properties: { id: p.id, color: colorOf(p.id) }, geometry: { type: 'LineString', coordinates: p.tail.map(f => [f[2], f[1]]) } }));
   map.getSource('tails').setData({ type: 'FeatureCollection', features: lines });
-  air3d.setData(g.singles.map(p => ({
-    id: p.id, color: colorOf(p.id), sel: p.id === sel, old: !flying(p), label: labelOf(p),
-    icon: pilotIcon(kindOf(p), p.p?.type, colorOf(p.id), p.id === sel), rot: iconRotation(kindOf(p), p.last[5]),
-    pts: p.id === sel && state.sel.pts?.length ? state.sel.pts : state.tails.has(p.id) && p.tail?.length ? p.tail : [p.last],
-  })), true, null);
 }
 
 function drawSel() {
