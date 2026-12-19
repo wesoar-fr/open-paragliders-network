@@ -18,7 +18,7 @@
     "local": "node --disable-warning=ExperimentalWarning tools/local.ts"
   },
   "dependencies": {
-    "ws": "8.23.1"
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
