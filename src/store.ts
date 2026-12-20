@@ -7,6 +7,7 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { Fix, NewFix } from './fix.ts';
 import { EMPTY_PROFILE, type AircraftType, type PilotState, type PilotStatus, type Profile } from './profile.ts';
+import type { DeviceState } from './device.ts';
 
 export interface PilotRow extends Profile {
   pid: number;
@@ -18,6 +19,8 @@ export interface PilotRow extends Profile {
   blocked: boolean;
   created: number;
   seen: number;
+  /** la dernière batterie et le dernier réseau dits par son téléphone (device.ts) */
+  dev?: DeviceState;
 }
 
 const SCHEMA = `
@@ -139,6 +142,7 @@ const toPilot = (r: Row): PilotRow => ({
   ...(r.ids && r.ids !== '{}' ? { ids: JSON.parse(r.ids as string) as Record<string, string> } : {}),
   ...(r.pub === 0 ? { public: false as const } : {}),
   pv: r.pv as number, blocked: !!r.blocked, created: r.created as number, seen: r.seen as number,
+  ...(typeof r.dev === 'string' && r.dev ? { dev: JSON.parse(r.dev) as DeviceState } : {}),
 });
 const toFix = (r: Row): Fix => ({
   seq: r.seq as number, pid: r.pid as number, ts: r.ts as number, lat: r.lat as number, lon: r.lon as number,
@@ -175,6 +179,8 @@ export class Store {
     if (!cols.includes('ids')) this.db.exec("ALTER TABLE pilots ADD COLUMN ids TEXT NOT NULL DEFAULT '{}'");
     if (!cols.includes('brand')) this.db.exec("ALTER TABLE pilots ADD COLUMN brand TEXT NOT NULL DEFAULT ''");
     if (!cols.includes('pub')) this.db.exec('ALTER TABLE pilots ADD COLUMN pub INTEGER NOT NULL DEFAULT 1');
+    // d'avant la batterie et le réseau du téléphone
+    if (!cols.includes('dev')) this.db.exec("ALTER TABLE pilots ADD COLUMN dev TEXT NOT NULL DEFAULT ''");
     // d'avant les points au sol privés
     if (!(this.db.prepare('PRAGMA table_info(points)').all() as Row[]).some(c => c.name === 'gnd')) this.db.exec('ALTER TABLE points ADD COLUMN gnd INTEGER NOT NULL DEFAULT 0');
     const p = (k: string, sql: string) => { this.st[k] = this.db.prepare(sql); };
@@ -184,6 +190,7 @@ export class Store {
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?) RETURNING *`);
     p('profile', 'UPDATE pilots SET first = ?, last = ?, brand = ?, wing = ?, type = ?, app = ?, ids = ?, pub = ?, pv = pv + 1 WHERE pid = ? RETURNING pv');
     p('seen', 'UPDATE pilots SET seen = ? WHERE pid = ?');
+    p('dev', 'UPDATE pilots SET dev = ? WHERE pid = ?');
     p('blocked', 'UPDATE pilots SET blocked = ? WHERE pid = ?');
     p('delPoints', 'DELETE FROM points WHERE pid = ?');
     p('delPilot', 'DELETE FROM pilots WHERE pid = ?');
@@ -250,6 +257,7 @@ export class Store {
     return (this.st.profile.get(p.first, p.last, p.brand, p.wing, p.type, p.app, JSON.stringify(p.ids ?? {}), p.public === false ? 0 : 1, pid) as Row).pv as number;
   }
   touch(pid: number, now: number) { this.st.seen.run(now, pid); }
+  setDevice(pid: number, d: DeviceState) { this.st.dev.run(JSON.stringify(d), pid); }
   setBlocked(pid: number, b: boolean) { this.st.blocked.run(b ? 1 : 0, pid); }
   /** le pilote et toute sa trace */
   deletePilot(pid: number) {

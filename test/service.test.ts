@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
 import { loadConfig } from '../src/config.ts';
 import { parseFix, inBox, boxAround, parseArea } from '../src/fix.ts';
 import { mergeProfile, EMPTY_PROFILE } from '../src/profile.ts';
@@ -431,4 +432,36 @@ test('place : au-delà de MAX_DB_MB les plus vieux points sont réécrits', () =
   const size = svc.store.fileBytes();
   for (let p = 0; p < 4; p++) svc.ingest({ device: `pilote-cap-${p}`, secret: SECRET, points: flight(t, 1000, 45 + p * 0.1, 6, 1) });
   assert.ok(svc.store.fileBytes() <= size * 1.02);
+});
+
+test('téléphone du pilote : batterie et signal gardés, montrés au lien de suivi, jamais aux autres logiciels', () => {
+  const file = `${process.env.TEMP ?? '/tmp'}/opn-dev-${process.pid}.db`;
+  const cfg = loadConfig({ DATA_DIR: '/tmp' });
+  const svc = new Service(cfg, new Store(file));
+  let now = T0;
+  svc.clock = () => now;
+  const dev = { device: 'tel-batterie-01', secret: SECRET };
+  const token = 'A'.repeat(30);
+  svc.ingest({ ...dev, points: flight(T0 - 30, 5), dev: { bat: 61.6, chg: false, net: 'cell', sig: 3, gen: '4g' } });
+  svc.share({ ...dev, token });
+  assert.deepEqual(svc.shared(token, null).dev, { t: T0, bat: 62, net: 'cell', sig: 3, gen: '4G' });
+  // en Wi-Fi : pas de signal ; valeurs fausses ignorées
+  now += 120;
+  svc.ingest({ ...dev, points: [], dev: { bat: 140, chg: true, net: 'wifi', sig: 4, gen: '4G' } });
+  assert.deepEqual(svc.shared(token, null).dev, { t: T0 + 120, chg: true, net: 'wifi' });
+  svc.ingest({ ...dev, points: [], dev: 'x' });
+  assert.equal(svc.shared(token, null).dev?.t, T0 + 120, 'rien d’utilisable : l’ancienne valeur reste');
+  // un posé pas OK la donne aussi
+  now += 120;
+  svc.setStatus({ ...dev, state: 'sos', dev: { bat: 4, net: 'cell', sig: 0 } });
+  assert.equal(svc.sosList().pilots[0].dev?.bat, 4);
+  // jamais dans le profil des autres logiciels
+  assert.equal(JSON.stringify([...svc.live.pilots.values()].map(p => p.profile)).includes('bat'), false);
+  // après un redémarrage du serveur : la dernière valeur écrite sur le disque
+  svc.store.db.close();
+  const again = new Service(cfg, new Store(file));
+  again.clock = () => now;
+  assert.equal(again.shared(token, null).dev?.bat, 4);
+  again.store.db.close();
+  for (const f of [file, `${file}-wal`, `${file}-shm`]) rmSync(f, { force: true });
 });

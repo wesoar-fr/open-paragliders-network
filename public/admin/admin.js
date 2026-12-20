@@ -302,7 +302,9 @@ function renderDetail() {
       btn('Effacer', () => removePilot(p.id), 'danger'),
     ] : []));
   const close = btn('✕', () => { state.sel = null; state.follow = false; box.hidden = true; state.dirty = true; }, 'icon close');
-  box.replaceChildren(close, el('h3', { textContent: nameOf(p) }), el('div', { className: 'muted', textContent: p.blocked ? 'Bloqué : invisible pour les autres, ses envois sont refusés' : '' }), dl, actions);
+  // la batterie de son téléphone et son réseau mobile (device.js)
+  const dv = deviceLine(m?.dev, nowS(), true);
+  box.replaceChildren(close, el('h3', { textContent: nameOf(p) }), el('div', { className: 'muted', textContent: p.blocked ? 'Bloqué : invisible pour les autres, ses envois sont refusés' : '' }), ...(dv ? [dv] : []), dl, actions);
   box.hidden = false;
 }
 

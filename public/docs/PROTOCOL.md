@@ -117,6 +117,28 @@ link still show the pilot. `status` is set by the server (§7). On upload, missi
 empty string clears it; `name` (full name) is accepted instead of `first`/`last`. Send the profile with the first
 upload and whenever the pilot changes it (it is cheap to send it every time).
 
+### Phone state
+
+Optional, next to `pilot` in an upload (HTTP `points`, WebSocket `pts`) or a status (§7): the battery of the pilot's
+phone and, on the mobile network, the signal, as the phone shows them.
+
+```json
+"dev": { "bat": 62, "chg": false, "net": "cell", "sig": 3, "gen": "4G" }
+```
+
+| field | |
+|---|---|
+| `bat` | battery, % (0–100) |
+| `chg` | `true` while on a charger |
+| `net` | the network carrying the data: `cell` (mobile) or `wifi` (often another phone's hotspot in flight) |
+| `sig` | on `cell` only: signal bars, 0 to 4 (Android's `SignalStrength.getLevel()`) |
+| `gen` | on `cell` only: `2G`, `3G`, `4G` or `5G` |
+
+Send what you know, leave out the rest. The server keeps the last value with the time it got it, and shows it to the
+people who follow the pilot: tracking link (§6), `sos` list (§7), public map card (§11) and the operator's
+back-office, as `"dev": { "t": 1793440057, "bat": 62, … }` (`t`: when the server received it, so a silent phone
+shows its last battery and how long ago). Other apps never get it.
+
 ### Cursor
 
 Every stored fix gets a server sequence number. Every update carries `seq`, the cursor. Keep the last one; give it
@@ -154,6 +176,7 @@ Content-Encoding: gzip            (optional, recommended for a backlog)
   "secret": "c2b6…",
   "app": "MyVario 2.1",
   "pilot": { "first": "Zoé", "last": "Martin", "brand": "Ozone", "wing": "Zeno 2 MS", "type": "paraglider" },
+  "dev": { "bat": 62, "net": "cell", "sig": 3, "gen": "4G" },
   "points": [[1793440000, 45.90123, 6.12345, 1834, 10.4, 271, 1.2], …]
 }
 ```
@@ -387,7 +410,7 @@ GET /api/v1/shared/<token>?since=1793440000
 
 `pts`: the whole history kept (`retentionH`), one fix per 5 s; with `since` (a fix time), every fix after it. A ground
 fix carries an 8th value `1` (`gnd`). The page splits it into flights (§11); a ground fix is never part of one. `status`: the pilot's
-state, when they have one (§7). No device, no pilot id, no app name. A replaced, erased, blocked or unknown link answers
+state, when they have one (§7). `dev`: their phone's battery and signal, when their app sends them (Phone state, §1). No device, no pilot id, no app name. A replaced, erased, blocked or unknown link answers
 the same `404 unknown-link`. The page is served with `noindex` and `no-referrer`.
 
 **Notifications.** Whoever opens the link can ask to be notified (Web Push, even with the page closed) when the pilot
@@ -452,7 +475,7 @@ has left the live window. `GET /api/v1/sos` needs no key and lists the pilots in
 ```
 
 `lat`, `lon`, `alt`: `null` when the position is unknown. `pts`: the track from 30 min before the SOS until now, one fix
-per 5 s. No device, no pilot id, no app name. A blocked pilot is not listed.
+per 5 s. `dev`: their phone's battery and signal, when known (Phone state, §1). No device, no pilot id, no app name. A blocked pilot is not listed.
 
 `https://<server>/sos` shows this list on a map, in French or English, refreshed every 15 s. It is served with `noindex`
 and `no-referrer`.
@@ -512,7 +535,7 @@ show which name is published, offer « forget me », tell the pilot that anyone 
 their position and every track the server keeps, that their name, wing, position and the track of their last flight of
 the day are on the public map unless `public` is `false`, that apps can find them by name (their profile and the hour they were last
 seen, never their position) while they share (a fix in the last 24 h, `public` not `false`), that « needs help » makes their name and position public, and that people holding the link can be notified of their
-take-offs, landings and alerts.
+take-offs, landings and alerts, and, if the app sends `dev`, that their phone's battery and signal are shown with their position.
 
 ---
 
@@ -569,7 +592,7 @@ GET /api/v1/map/42
 GET /api/v1/map/42?since=1793440057
 ```
 
-`{ "id", "p", "now", "t0", "t1", "pts" }`: the whole last flight from `t0` (one fix per 2 s) and what followed it (the
+`{ "id", "p", "dev", "now", "t0", "t1", "pts" }` (`dev`: their phone's battery and signal when known, Phone state in §1): the whole last flight from `t0` (one fix per 2 s) and what followed it (the
 pilot walking after landing); with `since`, every fix after it. A new `t0` means a new flight: start again without
 `since`. For a pilot in `sos`, `t0` goes back to 30 min before the alert at least and `pts` include their ground fixes.
 `404 not-on-map` for a pilot who is not on the map.

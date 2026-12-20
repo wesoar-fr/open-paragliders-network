@@ -39,6 +39,9 @@ function draw(d) {
     name.textContent = [p.p.first, p.p.last].filter(Boolean).join(' ') || T.pilot;
     sub.textContent = [[p.p.brand, p.p.wing].filter(Boolean).join(' '), T.since.replace('{t}', span(d.now - p.t)), p.alt !== null ? T.alt.replace('{a}', Math.round(p.alt)) : ''].filter(Boolean).join(' · ');
     li.append(name, sub);
+    // la batterie de son téléphone et son réseau mobile (device.js)
+    const dv = deviceLine(p.dev, d.now, fr);
+    if (dv) li.append(dv);
     if (has(p)) {
       const a = document.createElement('a');
       a.textContent = T.maps; a.target = '_blank'; a.rel = 'noopener noreferrer';

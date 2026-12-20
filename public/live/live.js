@@ -256,7 +256,7 @@ async function loadSel() {
     if (!r.ok) throw new Error(d.error);
     // un nouveau vol a commencé : on repart de zéro
     if (s.pts && d.t0 !== s.t0) { s.pts = null; s.t0 = d.t0; return loadSel(); }
-    s.t0 = d.t0; s.t1 = d.t1; s.p = d.p;
+    s.t0 = d.t0; s.t1 = d.t1; s.p = d.p; s.dev = d.dev;
     if (!s.pts) s.pts = d.pts; else if (d.pts.length) s.pts = merge(s.pts, d.pts);
     if (d.pts.length || !s.score) rescore(s);
     if (state.follow) { const f = s.pts.at(-1); if (f) map.easeTo({ center: [f[2], f[1]], duration: 600 }); }
@@ -442,6 +442,9 @@ function renderDetail() {
     kids.push(el('div', { className: 'state', textContent: kind === 'car' ? `${txt} · ${T.car}` : txt }));
     if (!lost) kids.push(seen);
   }
+  // la batterie de son téléphone et son réseau mobile (device.js)
+  const dv = deviceLine(s.dev, nowS(), fr);
+  if (dv) kids.push(dv);
   const fig = (v, k) => el('div', {}, el('b', { textContent: v }), el('span', { textContent: k }));
   const fp = flightPts(s), dur = fp.length > 1 ? fp[fp.length - 1][0] - fp[0][0] : 0;
   // sa hauteur au-dessus du relief de la carte (ground.js) ; rien tant qu'elle n'est pas connue, ni au sol : l'altitude

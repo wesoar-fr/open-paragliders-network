@@ -366,7 +366,7 @@ export class Api {
       return {
         pilots: svc.store.allPilots().map(p => {
           const s = stats.get(p.pid), last = s ? svc.store.lastFix(p.pid, true) : svc.live.last(p.pid);
-          return { id: String(p.pid), device: p.device, p: profileOf(p), blocked: p.blocked, created: p.created, seen: p.seen, n: s?.n ?? 0, t0: s?.t0 ?? null, t1: s?.t1 ?? null, last: last ? wire(last) : null };
+          return { id: String(p.pid), device: p.device, p: profileOf(p), ...svc.deviceOf(p.pid), blocked: p.blocked, created: p.created, seen: p.seen, n: s?.n ?? 0, t0: s?.t0 ?? null, t1: s?.t1 ?? null, last: last ? wire(last) : null };
         }),
       };
     }
@@ -417,7 +417,7 @@ export class Api {
       const pilots = [];
       for (const s of svc.store.stats(from, to)) {
         const p = shown(s.pid), last = p && svc.store.lastFix(s.pid);
-        if (p) pilots.push({ id: String(s.pid), p: p.profile, n: s.n, t0: s.t0, t1: s.t1, last: last ? wire(last) : null });
+        if (p) pilots.push({ id: String(s.pid), p: p.profile, ...svc.deviceOf(s.pid), n: s.n, t0: s.t0, t1: s.t1, last: last ? wire(last) : null });
       }
       return { pilots };
     }

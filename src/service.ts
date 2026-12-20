@@ -10,6 +10,7 @@ import { Apps } from './apps.ts';
 import { Readers } from './readers.ts';
 import { DayMap } from './daymap.ts';
 import type { Config } from './config.ts';
+import { parseDevice, sameDevice, type DeviceState } from './device.ts';
 import { parseFix, wire, wireGnd, type NewFix } from './fix.ts';
 import { Live } from './live.ts';
 import { Push } from './push.ts';
@@ -107,6 +108,10 @@ export class Service {
   onDropIp: ((ip: string) => void) | null = null;
   /** un accès en lecture retiré : ses cartes ouvertes sont coupées (ws.ts) */
   onDropReader: ((name: string) => void) | null = null;
+  /** la batterie et le réseau du téléphone de chaque pilote, la dernière fois qu'il les a dits (device.ts) */
+  private devices = new Map<number, DeviceState>();
+  /** heure de la dernière écriture sur le disque de chacun */
+  private devSaved = new Map<number, number>();
 
   constructor(cfg: Config, store: Store) {
     this.cfg = cfg;
@@ -115,7 +120,10 @@ export class Service {
     this.readers = new Readers(store);
     this.newDevices = new RateLimiter(cfg.rateNewDevice);
     this.live = new Live(cfg.liveWindowMin * 60, store.maxSeq());
-    for (const p of store.allPilots()) this.live.setPilot(p.pid, profileOf(p), p.pv, p.blocked);
+    for (const p of store.allPilots()) {
+      this.live.setPilot(p.pid, profileOf(p), p.pv, p.blocked);
+      if (p.dev) { this.devices.set(p.pid, p.dev); this.devSaved.set(p.pid, p.dev.t); }
+    }
     this.live.load(store.recent(Math.floor(this.now()) - cfg.liveWindowMin * 60));
     for (const { pid, ...a } of store.allAlerts()) { const p = this.live.pilots.get(pid); if (p) this.live.setStatus(pid, a, p.pv); }
     this.dayMap = new DayMap(store, this.live, Math.floor(this.now()));
@@ -200,7 +208,28 @@ export class Service {
   ingest(body: Record<string, unknown>, ip?: string): IngestResult {
     const p = this.authDevice(body, { profile: mergeProfile(EMPTY_PROFILE, body.pilot, body.app), ip });
     if (body.pilot !== undefined || body.app !== undefined) this.updateProfile(p, body.pilot, body.app);
+    this.noteDevice(p.pid, body.dev);
     return this.ingestFor(p, body.points ?? []);
+  }
+
+  /**
+   * la batterie et le réseau de son téléphone (`dev` d'un envoi), gardés en mémoire ; sur le disque quand ils changent,
+   * une fois par minute au plus, sinon toutes les 10 min : après un redémarrage du serveur la dernière valeur d'un
+   * téléphone éteint reste (« batterie 2 % il y a 40 min » dit à ses proches pourquoi il ne se montre plus)
+   */
+  noteDevice(pid: number, raw: unknown) {
+    if (raw === undefined) return;
+    const d = parseDevice(raw, this.now());
+    if (!d) return;
+    const changed = !sameDevice(this.devices.get(pid), d), saved = this.devSaved.get(pid) ?? 0;
+    this.devices.set(pid, d);
+    if ((changed && d.t - saved >= 60) || d.t - saved >= 600) { this.store.setDevice(pid, d); this.devSaved.set(pid, d.t); }
+  }
+
+  /** son téléphone, dit dans l'historique gardé ; rien sinon */
+  deviceOf(pid: number): { dev?: DeviceState } {
+    const d = this.devices.get(pid);
+    return d && d.t >= this.oldest() ? { dev: d } : {};
   }
 
   /**
@@ -228,6 +257,7 @@ export class Service {
     if (state !== 'ok' && state !== 'sos' && state !== 'none') throw new HttpError(400, 'bad-state', 'state : ok, sos ou none');
     const p = this.authDevice(body, { profile: mergeProfile(EMPTY_PROFILE, body.pilot, body.app), ip });
     if (body.pilot !== undefined || body.app !== undefined) this.updateProfile(p, body.pilot, body.app);
+    this.noteDevice(p.pid, body.dev);
     const cur = this.live.pilots.get(p.pid)?.profile.status ?? null;
     if (state === 'none') {
       if (cur) this.apply(p.pid, null);
@@ -263,7 +293,7 @@ export class Service {
       const s = p.profile.status;
       if (p.blocked || s?.state !== 'sos') continue;
       const { first, last, brand, wing, type } = p.profile;
-      pilots.push({ p: { first, last, brand, wing, type }, t: s.t, lat: s.lat, lon: s.lon, alt: s.alt, pts: this.store.track(p.pid, s.t - SOS_TRAIL_S, nowS + 120, 5000, SHARED_STEP, true).map(wire) });
+      pilots.push({ p: { first, last, brand, wing, type }, ...this.deviceOf(p.pid), t: s.t, lat: s.lat, lon: s.lon, alt: s.alt, pts: this.store.track(p.pid, s.t - SOS_TRAIL_S, nowS + 120, 5000, SHARED_STEP, true).map(wire) });
     }
     return { now: nowS, pilots: pilots.sort((a, b) => b.t - a.t).slice(0, MAX_SOS) };
   }
@@ -277,7 +307,7 @@ export class Service {
     const nowS = Math.floor(this.now()), oldest = this.oldest();
     const after = since !== null && since !== '' && Number.isFinite(Number(since)) ? Number(since) + 1 : null;
     const { status, ...who } = publicProfile(p.profile);
-    return { p: who, ...(status ? { status } : {}), now: nowS, pts: (after === null ? this.store.trackThin(pid, oldest, nowS + 120, SHARED_STEP, true) : this.store.track(pid, after, nowS + 120, 100000, 0, true)).map(wireGnd) };
+    return { p: who, ...(status ? { status } : {}), ...this.deviceOf(pid), now: nowS, pts: (after === null ? this.store.trackThin(pid, oldest, nowS + 120, SHARED_STEP, true) : this.store.track(pid, after, nowS + 120, 100000, 0, true)).map(wireGnd) };
   }
 
   /** le pilote d'un lien de suivi valable ; sans jeton connu, la même réponse pour tous */
@@ -309,7 +339,7 @@ export class Service {
     this.remove(p.pid);
   }
 
-  remove(pid: number) { this.store.deletePilot(pid); this.live.removePilot(pid); this.dayMap.forget(pid); this.push.forget(pid); this.lastIp.delete(pid); }
+  remove(pid: number) { this.store.deletePilot(pid); this.live.removePilot(pid); this.dayMap.forget(pid); this.push.forget(pid); this.lastIp.delete(pid); this.devices.delete(pid); this.devSaved.delete(pid); }
 
   /** sur la carte publique : un pilote connu, pas bloqué, qui ne l'a pas refusée */
   onMap(pid: number) { const p = this.live.pilots.get(pid); return !!p && !p.blocked && p.profile.public !== false; }
@@ -354,7 +384,7 @@ export class Service {
     const t0 = Math.min(f ? f.flight?.t0 ?? f.last.ts : Infinity, alertAt);
     const after = since !== null && since !== '' && Number.isFinite(Number(since)) ? Number(since) + 1 : null;
     const pts = (after === null ? this.store.trackThin(id, t0, nowS + 120, MAP_STEP, sos) : this.store.track(id, Math.max(t0, after), nowS + 120, 100000, 0, sos)).map(wire);
-    return { id: String(id), p: publicProfile(this.live.pilots.get(id)!.profile), now: nowS, t0, ...(f?.flight ? { t1: f.flight.t1 } : {}), pts };
+    return { id: String(id), p: publicProfile(this.live.pilots.get(id)!.profile), ...this.deviceOf(id), now: nowS, t0, ...(f?.flight ? { t1: f.flight.t1 } : {}), pts };
   }
 
   /**

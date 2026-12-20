@@ -127,7 +127,7 @@ async function tick() {
   try {
     const r = await fetch(api + (full ? '' : '?since=' + pts[pts.length - 1][0]), { cache: 'no-store' });
     if (r.status === 404) {
-      $('name').textContent = T.gone; $('wing').textContent = T.goneHint; $('state').textContent = '';
+      $('name').textContent = T.gone; $('wing').textContent = T.goneHint; $('state').textContent = ''; $('device').replaceChildren();
       // le pilote vient peut-être de couper cet accès : plus rien de lui ne reste à l'écran
       $('figures').hidden = true; $('maps').hidden = true; $('lFlights').hidden = true; $('flights').replaceChildren(); marker.remove();
       pts = []; flights = []; scores.clear(); who = null;
@@ -149,6 +149,9 @@ async function tick() {
     document.title = who ? `${who} – ${T.title}` : T.title;
     $('wing').textContent = [d.p.brand, d.p.wing].filter(Boolean).join(' ');
     drawFlag(d.status);
+    // la batterie de son téléphone et son réseau mobile (device.js)
+    const dv = deviceLine(d.dev, d.now, fr);
+    $('device').replaceChildren(...(dv ? [dv] : []));
     serverLag = Date.now() / 1000 - d.now;
     const before = pts.length;
     pts = full ? d.pts : pts.concat(d.pts);
