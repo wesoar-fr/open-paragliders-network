@@ -3,5 +3,6 @@
   "short_name": "Suivi",
   "display": "standalone",
   "background_color": "#ffffff",
-  "theme_color": "#0047ff"
+  "theme_color": "#0047ff",
+  "icons": [{ "src": "/track/icon-192.png", "sizes": "192x192", "type": "image/png" }]
 }

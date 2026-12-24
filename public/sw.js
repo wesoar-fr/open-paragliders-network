@@ -31,7 +31,8 @@ async function show(d) {
     : { takeoff: [`${name} took off`, `at ${hm(d.t)}`], landed: [`${name} landed`, `at ${hm(d.t)}`], ok: [`${name}: landed OK`, `at ${hm(d.t)}`], sos: [`🆘 ${name}: LANDED, NEEDS HELP`, `Needs help since ${hm(d.t)}${at}. Open the tracking page to see where.`], sosOff: [`${name}: alert cancelled`, `at ${hm(d.t)}`], other: [name, 'Live tracking'] };
   const [title, body] = T[d.kind] || T.other;  const sos = d.kind === 'sos';
   return self.registration.showNotification(title, {
-    body, tag: 'opn-' + (d.k || 'x'), renotify: true, requireInteraction: sos,
+    // le logo VolNav : dans le volet, la barre d'état (badge : blanc sur transparent) et la notification
+    body, icon: '/track/icon-192.png', badge: '/track/badge-96.png', tag: 'opn-' + (d.k || 'x'), renotify: true, requireInteraction: sos,
     vibrate: sos ? [600, 200, 600, 200, 600, 200, 600] : [200, 100, 200],
     data: { url: (d.k && await linkOf(d.k)) || null },
   });
