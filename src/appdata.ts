@@ -4,8 +4,8 @@
 //       paquets d'obstacles (OpenStreetMap, et l'OFAC en Suisse) et de sites de vol libre par carré de 1°, avec leur
 //       index.json ; déjà compressés (gzip) dans PACKS_DIR, construits le premier lundi du mois par OBSTACLES_BUILD (lancé d'ici)
 //   /data/airspace/<pays>_asp_v2.txt
-//       copie des espaces aériens d'openAIP, un fichier par pays, chaque pays relu une fois par mois, quelques-uns chaque
-//       jour à tour de rôle (CC BY-NC 4.0 plus la permission écrite d'openAIP : jamais vendus seuls)
+//       copie des espaces aériens d'openAIP, un fichier par pays, tous relus chaque jour après 05:00 UTC
+//       (CC BY-NC 4.0 plus la permission écrite d'openAIP : jamais vendus seuls)
 //   /data/notam?locationLatitude=…&locationLongitude=…[&full=1]      en-tête X-WSNav-Key (NOTAM_KEYS)
 //       relais du briefing de zone de SOFIA (DGAC / SIA, Licence Ouverte 2.0), 100 NM autour du point, 48 h, au format
 //       NMS de la FAA ; une réponse par quart de degré, gardée une heure
@@ -21,6 +21,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { exportSlot } from './airspaces.ts';
 
 export interface AppDataConfig {
   /** dossier des copies et des caches (DATA_DIR/appdata) */
@@ -59,13 +60,10 @@ const RELAY_RATE = 120;
 /** paquets demandés par une IP et par minute (une synchro de 600 km en demande ~160 d'un coup) */
 const PACK_RATE = 1200;
 const DAY = 24 * H;
-/** obstacles et espaces aériens relus une fois par mois (WeSoar, 09/12/2026 : « ça sert à rien de les télécharger toutes
- *  les semaines, une fois par mois c'est largement suffisant ») */
-export const AIRSPACE_EVERY = 30 * DAY;
-/** pays d'openAIP relus par jour : chacun une fois par mois */
-const AIR_PER_DAY = Math.ceil(OPENAIP_COUNTRIES.length * DAY / AIRSPACE_EVERY);
-/** un pays en échec est réessayé le lendemain ; un pays sans copie, 6 h après */
-const AIR_RETRY = 20 * H, AIR_MISSING_RETRY = 6 * H;
+/** espaces aériens : tous les pays relus une fois par jour, après exportSlot (WeSoar, 30/12/2026 : « fait chaque jour » ;
+ *  une fois par mois depuis le 09/12, une zone temporaire neuve pouvait manquer 30 jours). Un pays en échec ou sans copie
+ *  est réessayé 6 h après */
+const AIR_RETRY = 6 * H;
 
 // ---------------------------------------------------------------- calendrier
 
@@ -81,18 +79,15 @@ export function buildSlots(now: number): { due: number; next: number } {
 
 /** la dernière lecture d'un pays d'openAIP : quand, réussie ou non, et la date de sa version (Last-Modified) */
 export interface AirCheck { at: number; ok: boolean; version?: number }
-export interface AirState { checks: Record<string, AirCheck>; day: string; n: number; last?: { at: number; got: number; same: number; bad: number } }
+export interface AirState { checks: Record<string, AirCheck>; last?: { at: number; got: number; same: number; bad: number } }
 
-/** les pays à relire maintenant : tous ceux qui n'ont pas encore de copie, puis, à tour de rôle, les plus anciens
- *  relus il y a un mois ou plus (ou en échec la veille), au plus AIR_PER_DAY par jour */
-export function airspaceDue(countries: string[], have: (c: string) => boolean, st: AirState, now: number, perDay = AIR_PER_DAY): string[] {
+/** les pays à relire maintenant, le plus ancien d'abord : ceux sans copie, et ceux lus avant la dernière relecture prévue ;
+ *  6 h entre deux essais d'un pays en échec ou sans copie */
+export function airspaceDue(countries: string[], have: (c: string) => boolean, st: AirState, now: number): string[] {
   const at = (c: string) => st.checks[c]?.at ?? 0;
-  const missing = countries.filter(c => !have(c) && now - at(c) >= AIR_MISSING_RETRY);
-  const left = perDay - (st.day === new Date(now).toISOString().slice(0, 10) ? st.n : 0);
-  const old = countries
-    .filter(c => have(c) && now - at(c) >= (st.checks[c] && !st.checks[c].ok ? AIR_RETRY : AIRSPACE_EVERY))
-    .sort((a, b) => at(a) - at(b));
-  return [...missing, ...old.slice(0, Math.max(0, left))];
+  return countries
+    .filter(c => (have(c) && st.checks[c]?.ok !== false ? at(c) < exportSlot(now) : now - at(c) >= AIR_RETRY))
+    .sort((a, b) => Number(have(a)) - Number(have(b)) || at(a) - at(b));
 }
 
 // ---------------------------------------------------------------- petits outils
@@ -302,7 +297,7 @@ export class AppData {
     this.ua = `OpenParaglidersNetwork-data/1.0 (${cfg.contact || 'live.wesoar.fr'})`;
   }
 
-  /** copie d'openAIP à tour de rôle, reconstruction des paquets le premier lundi du mois, ménage des caches ; vérifié tous les quarts d'heure */
+  /** copie d'openAIP chaque jour, reconstruction des paquets le premier lundi du mois, ménage des caches ; vérifié tous les quarts d'heure */
   start() {
     const tick = () => { void this.maintain().catch(e => console.error('[data]', e)); };
     this.timers.push(setTimeout(tick, 30e3), setInterval(tick, 15 * 60e3));
@@ -322,7 +317,7 @@ export class AppData {
   private airStateFile() { return join(this.airDir, 'state.json'); }
   private airState(): AirState {
     try { const j = JSON.parse(readFileSync(this.airStateFile(), 'utf8')) as AirState; if (j && typeof j.checks === 'object') return j; } catch { /* jamais lu */ }
-    return { checks: {}, day: '', n: 0 };
+    return { checks: {} };
   }
 
   /** les pays dus (airspaceDue) un par un, une seconde entre deux ; un fichier n'est remplacé que s'il a changé et qu'il est complet */
@@ -331,13 +326,10 @@ export class AppData {
     const file = (c: string) => join(this.airDir, `${c.toLowerCase()}_asp_v2.txt`);
     const due = airspaceDue(OPENAIP_COUNTRIES, c => existsSync(file(c)), st, now);
     if (!due.length) return;
-    const day = new Date(now).toISOString().slice(0, 10);
-    if (st.day !== day) { st.day = day; st.n = 0; }
     let got = 0, same = 0, bad = 0;
     for (const c of due) {
       const f = `${c.toLowerCase()}_asp_v2.txt`, path = file(c);
       const had = existsSync(path);
-      if (had) st.n++;
       const headers: Record<string, string> = { 'User-Agent': this.ua };
       if (had) headers['If-Modified-Since'] = new Date(statSync(path).mtimeMs).toUTCString();
       const check: AirCheck = { at: Date.now(), ok: false, version: st.checks[c]?.version };
@@ -418,16 +410,13 @@ export class AppData {
       const have = (c: string) => existsSync(join(this.airDir, `${c.toLowerCase()}_asp_v2.txt`));
       const checked = OPENAIP_COUNTRIES.map(c => st.checks[c]?.at ?? 0).filter(t => t > 0);
       const versions = OPENAIP_COUNTRIES.map(c => st.checks[c]?.version ?? mtime(join(this.airDir, `${c.toLowerCase()}_asp_v2.txt`))).filter(t => t > 0);
-      // les prochains de la rotation, et quand : un mois après leur lecture, le lendemain d'un échec
-      const dueAt = (c: string) => { const k = st.checks[c]; return k ? k.at + (k.ok ? AIRSPACE_EVERY : AIR_RETRY) : 0; };
-      const queue = OPENAIP_COUNTRIES.filter(have).sort((a, b) => dueAt(a) - dueAt(b));
       airspace = {
-        countries: OPENAIP_COUNTRIES.length, present: OPENAIP_COUNTRIES.filter(have).length, perDay: AIR_PER_DAY, everyDays: AIRSPACE_EVERY / DAY,
+        countries: OPENAIP_COUNTRIES.length, present: OPENAIP_COUNTRIES.filter(have).length, everyDays: 1,
         oldestCheck: iso(checked.length ? Math.min(...checked) : 0), newestCheck: iso(checked.length ? Math.max(...checked) : 0),
         newestVersion: iso(versions.length ? Math.max(...versions) : 0),
         failing: OPENAIP_COUNTRIES.filter(c => st.checks[c] && !st.checks[c].ok),
         missing: OPENAIP_COUNTRIES.filter(c => !have(c)),
-        next: queue.slice(0, AIR_PER_DAY).map(c => ({ country: c, checked: iso(st.checks[c]?.at ?? 0), due: iso(dueAt(c)) })),
+        next: iso(exportSlot(now) + DAY),
         lastRun: st.last ? { ...st.last, at: iso(st.last.at) } : null,
       };
     }

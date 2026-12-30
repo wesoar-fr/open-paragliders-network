@@ -59,13 +59,13 @@
       const level = a.present < a.countries * 0.9 ? 'bad' : a.failing.length || a.missing.length ? 'warn' : 'ok';
       cards.push(card('Espaces aériens (openAIP)', level, level === 'ok' ? 'à jour' : level === 'warn' ? 'à surveiller' : 'incomplets', [
         ['Pays copiés', `${a.present} sur ${a.countries}`],
-        ['Rotation', `chaque pays relu tous les ${a.everyDays} jours, ${a.perDay} par jour`],
+        ['Fréquence', 'tous les pays, chaque jour'],
         ['Dernier changement chez openAIP', when(a.newestVersion)],
         ['Pays relu le plus ancien', ago(a.oldestCheck)],
         ['Dernière lecture', a.lastRun ? `${ago(a.lastRun.at)} : ${a.lastRun.got} mis à jour, ${a.lastRun.same} inchangés, ${a.lastRun.bad} en échec` : 'jamais'],
         ['En échec', a.failing.join(', ')],
         ['Sans copie', a.missing.join(', ')],
-        ['Prochains', a.next.map(n => `${n.country} (${n.due ? day.format(new Date(n.due)) : 'dès que possible'})`).join(', ')],
+        ['Prochaine lecture', when(a.next)],
       ]));
     }
     const n = s.notam;

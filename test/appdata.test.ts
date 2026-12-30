@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { loadConfig } from '../src/config.ts';
-import { AIRSPACE_EVERY, airspaceDue, buildSlots, icaoTime, servedFor, sofiaCoord, sofiaItems, zsmClean, type AirState } from '../src/appdata.ts';
+import { airspaceDue, buildSlots, icaoTime, servedFor, sofiaCoord, sofiaItems, zsmClean, type AirState } from '../src/appdata.ts';
 import { start, type Running } from '../src/server.ts';
 
 const NOTAM_KEY = 'cle-notam-de-test';
@@ -92,29 +92,25 @@ test('paquets : construits le premier lundi du mois à 01:17 UTC', () => {
   assert.deepEqual(iso(buildSlots(at('2027-03-01T05:00:00Z'))), ['2027-03-01T01:17:00.000Z', '2027-04-05T01:17:00.000Z']);
 });
 
-test('espaces aériens : chaque pays relu une fois par mois, quelques-uns par jour, ceux sans copie tout de suite', () => {
-  const now = Date.parse('2026-12-09T12:00:00Z'), D = 24 * 3600e3;
-  const C = ['AA', 'BB', 'CC', 'DD', 'EE'];
-  const st: AirState = { checks: {}, day: '', n: 0 };
-  // aucune copie : tous
-  assert.deepEqual(airspaceDue(C, () => false, st, now, 2), C);
-  // des copies jamais relues par la rotation : 2 par jour
-  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), ['AA', 'BB']);
-  // relus récemment : rien ; le plus ancien passe d'abord
-  for (const [i, c] of C.entries()) st.checks[c] = { at: now - (10 + i) * D, ok: true };
-  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), []);
-  st.checks.CC = { at: now - AIRSPACE_EVERY - D, ok: true }; st.checks.EE = { at: now - AIRSPACE_EVERY - 2 * D, ok: true };
-  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), ['EE', 'CC']);
-  // la part du jour déjà prise
-  st.day = '2026-12-09'; st.n = 1;
-  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), ['EE']);
-  st.n = 2;
-  assert.deepEqual(airspaceDue(C, () => true, st, now, 2), []);
-  // le lendemain la part repart ; un échec est réessayé le lendemain, pas dans un mois
-  st.checks.BB = { at: now - 21 * 3600e3, ok: false };
-  assert.deepEqual(airspaceDue(C, () => true, st, now + D, 3), ['EE', 'CC', 'BB']);
-  // une copie perdue : redemandée sans attendre son tour (6 h après un échec)
-  assert.deepEqual(airspaceDue(C, c => c !== 'AA', st, now, 0), ['AA']);
+test('espaces aériens : tous les pays relus chaque jour après 05:00 UTC, ceux sans copie d’abord', () => {
+  const at = (x: string) => Date.parse(x), now = at('2026-12-30T12:00:00Z'), H = 3600e3;
+  const C = ['AA', 'BB', 'CC'], st: AirState = { checks: {} };
+  // aucune copie, ou jamais relus : tous
+  assert.deepEqual(airspaceDue(C, () => false, st, now), C);
+  assert.deepEqual(airspaceDue(C, () => true, st, now), C);
+  // relus ce matin après 05:00 : rien ; relu hier soir ou avant 05:00 (openAIP n'avait pas fini) : à relire, l'ancien d'abord
+  for (const c of C) st.checks[c] = { at: at('2026-12-30T05:10:00Z'), ok: true };
+  assert.deepEqual(airspaceDue(C, () => true, st, now), []);
+  st.checks.AA = { at: at('2026-12-30T04:50:00Z'), ok: true }; st.checks.CC = { at: at('2026-12-29T20:00:00Z'), ok: true };
+  assert.deepEqual(airspaceDue(C, () => true, st, now), ['CC', 'AA']);
+  // la nuit, avant 05:00 : pas encore
+  assert.deepEqual(airspaceDue(['BB'], () => true, st, at('2026-12-31T04:59:00Z')), []);
+  assert.deepEqual(airspaceDue(['BB'], () => true, st, at('2026-12-31T05:00:00Z')), ['BB']);
+  // un échec, une copie perdue : réessayés 6 h après, pas avant
+  st.checks.BB = { at: now - 5 * H, ok: false };
+  assert.deepEqual(airspaceDue(['BB'], () => true, st, now), []);
+  assert.deepEqual(airspaceDue(['BB'], () => true, st, now + H), ['BB']);
+  assert.deepEqual(airspaceDue(C, c => c !== 'BB', st, now + H), ['BB', 'CC', 'AA']);
 });
 
 test('/data/status : dates et nombres des paquets, public', async () => {

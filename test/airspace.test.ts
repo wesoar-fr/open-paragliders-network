@@ -131,7 +131,7 @@ test('pays d’une vue : ceux qui la touchent, aucun pour une vue trop large', (
   assert.deepEqual(countriesFor([7, 45, 6, 46]), []);
 });
 
-test('espaces aériens : lus une fois, gardés, redemandés au plus une fois par mois', async () => {
+test('espaces aériens : lus une fois, gardés, redemandés une fois par jour après 05:00 UTC', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'opn-asp-'));
   try {
     let t = Date.UTC(2026, 11, 9, 12);
@@ -158,11 +158,11 @@ test('espaces aériens : lus une fois, gardés, redemandés au plus une fois par
     assert.equal(JSON.parse((await a.geojson([2, 46, 3, 47]))!.json).features.length, 0);
     // trop large
     assert.equal(await a.geojson([0, 40, 10, 50]), null);
-    // dans le mois : rien de redemandé ; un mois après, avec If-Modified-Since
+    // jusqu'à la relecture du lendemain, 05:00 UTC : rien de redemandé ; après, avec If-Modified-Since
     calls.length = 0;
-    t += 29 * 24 * 3600e3; await a.geojson([6, 45, 7, 46]);
+    t += 16 * 3600e3; await a.geojson([6, 45, 7, 46]);
     assert.equal(calls.join(), '');
-    t += 2 * 24 * 3600e3; await a.geojson([6, 45, 7, 46]);
+    t += 2 * 3600e3; await a.geojson([6, 45, 7, 46]);
     await new Promise(ok => setTimeout(ok, 20));
     assert.ok(calls.includes('fr_asp_v2.txt ims'), calls.join());
     // un autre serveur (redémarrage) lit le fichier gardé sans rien demander
@@ -183,10 +183,14 @@ test('un pays pas chargé est dit, pas gardé par le navigateur, et redemandé ;
     assert.deepEqual(await states(), ['failed', false]);
     t += 11 * 60e3; down = false;
     assert.deepEqual(await states(), ['ok', true]);
-    // un mois après, openAIP en panne
-    t += 31 * 24 * 3600e3; down = true;
+    // le lendemain, openAIP en panne
+    t += 24 * 3600e3; down = true;
     await states(); await new Promise(ok => setTimeout(ok, 20));
     assert.deepEqual(await states(), ['old', true]);
+    // personne n'a regardé ce pays depuis cinq jours : la copie d'avant n'est pas montrée sans avoir redemandé
+    t += 5 * 24 * 3600e3; down = false;
+    assert.deepEqual(await states(), ['ok', true]);
+    assert.equal(JSON.parse((await a.geojson([2, 46, 3, 47]))!.json).countries[0].checked, t / 1000);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
