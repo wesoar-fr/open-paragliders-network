@@ -50,6 +50,8 @@ const H = 3600e3;
 // NOTAM (valeurs de notam.php)
 const NOTAM_FRESH = H, NOTAM_KEEP = 24 * H, NOTAM_FAIL_PAUSE = 120e3, NOTAM_BREAKER = 2, RADIUS_NM = 100;
 const NOTAM_MISS_PER_IP: [number, number] = [40, 300], NOTAM_BUDGET: [number, number] = [120, 1000];
+/** nouvelles demandes à SOFIA permises à la carte publique (heure, jour), prises aussi sur NOTAM_BUDGET : les applis en vol passent avant */
+const NOTAM_PUBLIC_BUDGET: [number, number] = [40, 300];
 // ZSM (valeurs de zsm.php)
 const ZSM_FRESH = 24 * H, ZSM_KEEP = 14 * 24 * H, ZSM_BUDGET: [number, number] = [6, 48], ZSM_MAX = 5 << 20;
 /** requêtes d'une IP sur /data/notam et /data/zsm, par 10 min */
@@ -276,6 +278,7 @@ export class AppData {
   private packRate = new Window(60e3, PACK_RATE);
   private notamMiss = new HourDay(NOTAM_MISS_PER_IP);
   private notamBudget = new HourDay(NOTAM_BUDGET);
+  private notamPublic = new HourDay(NOTAM_PUBLIC_BUDGET);
   private notamBreaker = new Breaker(NOTAM_BREAKER);
   private notamFailed = new Map<string, number>();
   private notamRunning = new Map<string, Promise<void>>();
@@ -530,34 +533,63 @@ export class AppData {
     if (!re.test(latIn) || !re.test(lonIn) || Math.abs(+latIn) > 90 || Math.abs(+lonIn) > 180) throw new Reply(400, { error: 'locationLatitude and locationLongitude (degrees) are required' });
     // le quart de degré, quoi que l'appli ait envoyé : des pilotes proches partagent une réponse
     const lat = Math.round(+latIn * 4) / 4 || 0, lon = Math.round(+lonIn * 4) / 4 || 0;
+    const [body, cache] = await this.notamArea(lat, lon, this.ipId(ip), [this.notamBudget]);
+    const out = servedFor(body, q.get('full') === '1');
+    res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Cache': cache, 'Access-Control-Expose-Headers': 'X-Cache' });
+    res.end(req.method === 'HEAD' ? undefined : out);
+  }
+
+  /** le relais NOTAM est réglé (NOTAM_KEYS) : la carte publique peut s'en servir aussi */
+  get notamOn() { return this.cfg.notamKeys.length > 0; }
+
+  /**
+   * Les NOTAM autour d'un point de la carte publique (notams.ts), tirés de la même réserve que ceux des applis (mêmes
+   * fichiers, même disjoncteur, même budget du serveur) avec un budget à elle en plus : les applis en vol passent avant.
+   * null : rien de gardé et SOFIA pas redemandé (budget, panne).
+   */
+  async publicNotams(lat: number, lon: number, ip: string): Promise<{ items: unknown[]; at: number } | null> {
+    if (!this.notamOn) return null;
+    try {
+      const [body] = await this.notamArea(lat, lon, this.ipId(ip), [this.notamPublic, this.notamBudget]);
+      const j = JSON.parse(body) as { items?: unknown[]; fetchedAt?: string };
+      const at = Date.parse(String(j.fetchedAt ?? ''));
+      return Array.isArray(j.items) ? { items: j.items, at: Number.isFinite(at) ? at : Date.now() } : null;
+    } catch (e) {
+      if (!(e instanceof Reply)) console.error('[data] NOTAM de la carte :', (e as Error).message);
+      return null;
+    }
+  }
+
+  /**
+   * La réponse de SOFIA pour un point (lat, lon déjà arrondis), et d'où elle vient (hit, miss, stale) : gardée une heure,
+   * redemandée une fois à la fois ; la copie gardée (24 h) quand SOFIA ne peut pas être redemandé. Reply sinon.
+   * `budgets` : les compteurs (heure, jour) à passer pour une nouvelle demande, en plus de celui de l'adresse.
+   */
+  private async notamArea(lat: number, lon: number, who: string, budgets: HourDay[]): Promise<[string, string]> {
     const key = createHash('md5').update(`sofia|${lat}|${lon}|${RADIUS_NM}`).digest('hex');
     const file = join(this.notamDir, `n_${key}.json`);
-    const full = q.get('full') === '1';
-    const send = (body: string, cache: string) => {
-      const out = servedFor(body, full);
-      res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Cache': cache, 'Access-Control-Expose-Headers': 'X-Cache' });
-      res.end(req.method === 'HEAD' ? undefined : out);
-    };
     const read = () => { try { const s = readFileSync(file, 'utf8'); const j = JSON.parse(s) as { items?: unknown }; return Array.isArray(j.items) ? s : null; } catch { return null; } };
     let c = age(file) < NOTAM_FRESH ? read() : null;
-    if (c) return send(c, 'hit');
+    if (c) return [c, 'hit'];
     // une seule demande à SOFIA par zone ; les autres attendent sa réponse
     let p = this.notamRunning.get(key);
     let mine = false;
     if (!p) {
       const failedAt = this.notamFailed.get(key) ?? 0;
-      const stale = () => { const s = age(file) < NOTAM_KEEP ? read() : null; return s; };
-      const refuse = (status: number, wait: number, why: string) => { const s = stale(); if (s) return s; throw new Reply(status, { error: why }, { 'Retry-After': String(wait) }); };
-      if (Date.now() - failedAt < NOTAM_FAIL_PAUSE) {
-        const s = stale(); if (s) return send(s, 'stale');
-        throw new Reply(503, { error: 'sofia unavailable' }, { 'Retry-After': String(NOTAM_FAIL_PAUSE / 1000) });
-      }
+      const stale = (status: number, wait: number, why: string): [string, string] => {
+        const s = age(file) < NOTAM_KEEP ? read() : null;
+        if (s) return [s, 'stale'];
+        throw new Reply(status, { error: why }, { 'Retry-After': String(wait) });
+      };
+      if (Date.now() - failedAt < NOTAM_FAIL_PAUSE) return stale(503, NOTAM_FAIL_PAUSE / 1000, 'sofia unavailable');
       const w = this.notamBreaker.wait();
-      if (w > 0) return send(refuse(503, w, 'sofia unavailable'), 'stale');
-      const [okIp, waitIp] = this.notamMiss.take(this.ipId(ip));
-      if (!okIp) return send(refuse(429, waitIp, 'too many new areas from this address'), 'stale');
-      const [okAll, waitAll] = this.notamBudget.take('*');
-      if (!okAll) return send(refuse(503, waitAll, 'server busy: new areas later'), 'stale');
+      if (w > 0) return stale(503, w, 'sofia unavailable');
+      const [okIp, waitIp] = this.notamMiss.take(who);
+      if (!okIp) return stale(429, waitIp, 'too many new areas from this address');
+      for (const b of budgets) {
+        const [ok, wait] = b.take('*');
+        if (!ok) return stale(503, wait, 'server busy: new areas later');
+      }
       mine = true;
       p = (async () => {
         try {
@@ -577,9 +609,9 @@ export class AppData {
     }
     try { await p; } catch { /* plus bas : la copie gardée */ }
     c = read();
-    if (c && age(file) < NOTAM_FRESH) return send(c, mine ? 'miss' : 'hit');
+    if (c && age(file) < NOTAM_FRESH) return [c, mine ? 'miss' : 'hit'];
     // la copie gardée garde son fetchedAt : l'appli voit son âge
-    if (c && age(file) < NOTAM_KEEP) return send(c, 'stale');
+    if (c && age(file) < NOTAM_KEEP) return [c, 'stale'];
     throw new Reply(503, { error: 'sofia unavailable' }, { 'Retry-After': String(NOTAM_FAIL_PAUSE / 1000) });
   }
 
@@ -604,20 +636,37 @@ export class AppData {
 
   // ------------------------------------------------ ZSM
 
-  private async zsm(req: IncomingMessage, res: ServerResponse, ip: string, cors: Record<string, string>) {
-    this.relayGate(req, ip, this.cfg.zsmKeys);
+  get zsmOn() { return this.cfg.zsmSource !== ''; }
+
+  /** les ZSM des cartes du serveur (airspaces.ts) : la même copie que celle des applis ; null : aucune de moins de ZSM_KEEP */
+  async publicZsm(): Promise<{ text: string; at: number } | null> {
+    if (!this.zsmOn) return null;
+    // une copie d'hier sert pendant que sa source est relue : la carte n'attend pas SpotAiR
+    const file = join(this.zsmDir, 'zsm.txt.gz'), copy = this.zsmCopy();
+    if (age(file) >= ZSM_KEEP) await copy; else copy.catch(() => { /* la copie d'avant sert */ });
+    const at = Date.parse(str(this.zsmMeta().fetchedAt));
+    return age(file) < ZSM_KEEP && Number.isFinite(at) ? { text: gunzipSync(readFileSync(file)).toString(), at } : null;
+  }
+
+  /** la copie des ZSM, relue à sa source une fois par jour au plus */
+  private async zsmCopy(): Promise<{ file: string; meta: Rec; cache: string }> {
     const file = join(this.zsmDir, 'zsm.txt.gz'), metaFile = join(this.zsmDir, 'zsm.json');
-    const meta = (): Rec => { try { return JSON.parse(readFileSync(metaFile, 'utf8')) as Rec; } catch { return {}; } };
     let cache = 'hit';
     if (age(file) >= ZSM_FRESH) {
-      if (!this.zsmRunning) {
-        this.zsmRunning = this.zsmRead(file, metaFile, meta()).finally(() => { this.zsmRunning = null; });
-      }
+      this.zsmRunning ??= this.zsmRead(file, metaFile, this.zsmMeta()).finally(() => { this.zsmRunning = null; });
       try { await this.zsmRunning; cache = 'miss'; } catch { cache = 'stale'; }
     }
+    return { file, meta: this.zsmMeta(), cache };
+  }
+
+  private zsmMeta(): Rec { try { return JSON.parse(readFileSync(join(this.zsmDir, 'zsm.json'), 'utf8')) as Rec; } catch { return {}; } }
+
+  private async zsm(req: IncomingMessage, res: ServerResponse, ip: string, cors: Record<string, string>) {
+    this.relayGate(req, ip, this.cfg.zsmKeys);
+    const { file, meta, cache } = await this.zsmCopy();
     if (age(file) >= ZSM_KEEP) throw new Reply(503, { error: 'ZSM source unavailable' }, { 'Retry-After': String(Math.max(60, this.zsmBreaker.wait())) });
     const gz = readFileSync(file);
-    const h = { ...cors, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Fetched-At': str(meta().fetchedAt), 'X-Cache': cache, Vary: 'Accept-Encoding', 'Access-Control-Expose-Headers': 'X-Fetched-At, X-Cache' };
+    const h = { ...cors, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Fetched-At': str(meta.fetchedAt), 'X-Cache': cache, Vary: 'Accept-Encoding', 'Access-Control-Expose-Headers': 'X-Fetched-At, X-Cache' };
     if (acceptsGzip(req)) { res.writeHead(200, { ...h, 'Content-Encoding': 'gzip' }); res.end(req.method === 'HEAD' ? undefined : gz); }
     else { res.writeHead(200, h); res.end(req.method === 'HEAD' ? undefined : gunzipSync(gz)); }
   }

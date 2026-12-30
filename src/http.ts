@@ -10,6 +10,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { Airspaces, MAX_SPAN } from './airspaces.ts';
 import { Stations, MIN_KM as STATION_MIN_KM } from './stations.ts';
 import { AppData } from './appdata.ts';
+import { NotamMap, NOTAM_SPAN } from './notams.ts';
 import { AppError } from './apps.ts';
 import { parseArea, wire, wireGnd, type BBox, type Fix } from './fix.ts';
 import { handleLt24 } from './lt24.ts';
@@ -66,12 +67,17 @@ export class Api {
   readonly appData: AppData | null;
   /** les balises météo des cartes (winds.mobi, serveur de balises), lues par le serveur ; null : aucune source réglée */
   stations: Stations | null;
+  /** les NOTAM des cartes (relais SOFIA de /data/notam, sur les espaces aériens) ; null : l'un ou l'autre pas réglé */
+  notams: NotamMap | null;
   constructor(svc: Service) {
     this.svc = svc; this.rate = new RateLimiter(svc.cfg.rateHttp); this.csp = cspOf(svc.cfg.obstaclesUrl, svc.cfg.sitesUrl);
     this.airspaces = svc.cfg.airspacesUrl ? new Airspaces(join(svc.cfg.dataDir, 'airspaces'), svc.cfg.airspacesUrl) : null;
     this.appData = svc.cfg.appData ? new AppData(svc.cfg.appData) : null;
     const st = new Stations({ windsmobi: svc.cfg.stationsWindsmobi, server: svc.cfg.stationsUrl, ua: `open-paragliders-network/${VERSION}${svc.cfg.contact ? ` (+${svc.cfg.contact})` : ''}` });
     this.stations = st.on ? st : null;
+    const air = this.airspaces, data = this.appData;
+    if (air && data?.zsmOn) air.zsm = () => data.publicZsm();
+    this.notams = air && data?.notamOn ? new NotamMap((lat, lon, ip) => data.publicNotams(lat, lon, ip), b => air.zonesIn(b)) : null;
   }
 
   /** nom du logiciel si la clé est bonne ; '' quand le serveur est ouvert (aucune clé réglée) ; null : refusée */
@@ -162,6 +168,8 @@ export class Api {
     if (m === 'GET' && mm) return this.json(req, res, 200, svc.mapPilot(Number(mm[1]), q.get('since')));
     // les espaces aériens d'une vue, pour les cartes du serveur (openAIP, lu par le serveur : pas de CORS chez eux)
     if (m === 'GET' && path === '/api/v1/airspaces') return this.airspaceList(req, res, q);
+    // les NOTAM d'une vue (SOFIA, lus par le serveur) et ce qu'ils changent aux espaces aériens de cette vue
+    if (m === 'GET' && path === '/api/v1/notams') return this.notamList(req, res, q, ip);
     // les balises météo autour d'un point, pour les cartes du serveur (lues par le serveur, gardées CACHE_MS)
     if (m === 'GET' && path === '/api/v1/stations') return this.stationList(req, res, q);
     // X-WSNav-Key : l'en-tête des autres serveurs WeSoar (src/core/services.ts de WS Nav, keyedRequest)
@@ -230,7 +238,25 @@ export class Api {
     const b = parseArea(q.get('bbox') ?? '');
     const a = b && b !== 'invalid' ? await this.airspaces.geojson(b) : null;
     if (!a) throw new HttpError(400, 'bad-bbox', `bbox=ouest,sud,est,nord, ${MAX_SPAN}° de côté au plus`);
-    const h: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=600', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };
+    const h: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': a.complete ? 'public, max-age=600' : 'no-store', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };
+    let data: Buffer = Buffer.from(a.json);
+    if (a.gz && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+      data = a.gz;
+      h['Content-Encoding'] = 'gzip';
+      h.Vary = 'Accept-Encoding';
+    }
+    h['Content-Length'] = String(data.length);
+    res.writeHead(200, h);
+    res.end(data);
+  }
+
+  /** GET /api/v1/notams?bbox=ouest,sud,est,nord : NOTAM_SPAN° de côté au plus */
+  private async notamList(req: IncomingMessage, res: ServerResponse, q: URLSearchParams, ip: string) {
+    if (!this.notams) throw new HttpError(404, 'not-found');
+    const b = parseArea(q.get('bbox') ?? '');
+    const a = b && b !== 'invalid' ? await this.notams.view(b, ip) : null;
+    if (!a) throw new HttpError(400, 'bad-bbox', `bbox=ouest,sud,est,nord, ${NOTAM_SPAN[0]}° × ${NOTAM_SPAN[1]}° au plus`);
+    const h: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': a.complete ? 'public, max-age=300' : 'no-store', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };
     let data: Buffer = Buffer.from(a.json);
     if (a.gz && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
       data = a.gz;
@@ -268,7 +294,7 @@ export class Api {
       retentionH: c.retentionH, liveWindowS: c.liveWindowMin * 60, minEvery: c.minEvery, defaultEvery: c.defaultEvery,
       defaultTrailS: c.defaultTrailS, maxBatch: c.maxBatch, appKeyRequired: !this.svc.apps.open, lt24: c.lt24,
       ...(c.legalUrl ? { legal: c.legalUrl } : {}), ...(c.privacyUrl ? { privacy: c.privacyUrl } : {}),
-      ...(c.obstaclesUrl ? { obstacles: c.obstaclesUrl } : {}), ...(c.sitesUrl ? { sites: c.sitesUrl } : {}), ...(this.stations ? { stations: true } : {}), ...(this.airspaces ? { airspaces: true } : {}),
+      ...(c.obstaclesUrl ? { obstacles: c.obstaclesUrl } : {}), ...(c.sitesUrl ? { sites: c.sitesUrl } : {}), ...(this.stations ? { stations: true } : {}), ...(this.airspaces ? { airspaces: true } : {}), ...(this.notams ? { notams: true } : {}),
     };
   }
 

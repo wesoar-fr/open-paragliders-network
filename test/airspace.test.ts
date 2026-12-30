@@ -148,7 +148,12 @@ test('espaces aériens : lus une fois, gardés, redemandés au plus une fois par
     assert.deepEqual(calls.sort(), ['ch_asp_v2.txt', 'fr_asp_v2.txt', 'it_asp_v2.txt']);
     // la zone dont l'activation est passée n'est pas montrée
     assert.deepEqual(fc.features.map((f: any) => f.properties.name), ['CTR ESSAI', 'R 99 CERCLE', 'TMA ARC']);
-    assert.deepEqual(fc.features[0].properties, { name: 'CTR ESSAI', cls: 'D', type: 'CTR', kind: 'c', lower: 'GND', lowerM: 0, lowerRef: 'GND', upper: '3000 ft AMSL', upperM: 914, upperRef: 'MSL', act: '', notam: false });
+    assert.match(fc.features[0].properties.k, /^[\w-]{10}$/);
+    // d'où vient chaque pays de la vue ; un pays qu'openAIP ne publie pas n'est pas un pays manquant
+    assert.deepEqual(fc.countries.map((c: any) => [c.iso, c.state]), [['CH', 'none'], ['FR', 'ok'], ['IT', 'none']]);
+    assert.equal(fc.countries[1].checked, t / 1000);
+    assert.deepEqual(fc.zsm, { source: 'openaip', at: 0 });
+    assert.deepEqual(fc.features[0].properties, { k: fc.features[0].properties.k, name: 'CTR ESSAI', cls: 'D', type: 'CTR', kind: 'c', lower: 'GND', lowerM: 0, lowerRef: 'GND', upper: '3000 ft AMSL', upperM: 914, upperRef: 'MSL', act: '', notam: false });
     // hors de la vue : rien
     assert.equal(JSON.parse((await a.geojson([2, 46, 3, 47]))!.json).features.length, 0);
     // trop large
@@ -165,6 +170,38 @@ test('espaces aériens : lus une fois, gardés, redemandés au plus une fois par
     const b = new Airspaces(dir, 'https://exemple.org/x/', get, () => t);
     assert.equal(JSON.parse((await b.geojson([6, 45, 7, 46]))!.json).features.length, 3);
     assert.equal(calls.join(), '');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('un pays pas chargé est dit, pas gardé par le navigateur, et redemandé ; la copie d’avant sert et le dit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'opn-asp-'));
+  try {
+    let t = Date.UTC(2026, 11, 9, 12), down = true;
+    const get = (async (u: string) => { if (down) throw new Error('coupé'); return u.endsWith('/fr_asp_v2.txt') ? new Response(FILE) : new Response('', { status: 404 }); }) as typeof fetch;
+    const a = new Airspaces(dir, 'https://exemple.org/x/', get, () => t);
+    const states = async () => { const r = (await a.geojson([2, 46, 3, 47]))!; return [JSON.parse(r.json).countries.map((c: any) => c.state).join(), r.complete]; };
+    assert.deepEqual(await states(), ['failed', false]);
+    t += 11 * 60e3; down = false;
+    assert.deepEqual(await states(), ['ok', true]);
+    // un mois après, openAIP en panne
+    t += 31 * 24 * 3600e3; down = true;
+    await states(); await new Promise(ok => setTimeout(ok, 20));
+    assert.deepEqual(await states(), ['old', true]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ZSM : celles de SpotAiR à la place de celles d’openAIP, qui servent quand SpotAiR manque', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'opn-asp-'));
+  try {
+    const zone = (ac: string, ay: string, name: string) => `AC ${ac}\nAY ${ay}\nAN ${name}\nAH 7201FT AMSL\nAL SFC\nDP 45:50:00 N 006:00:00 E\nDP 45:50:00 N 006:10:00 E\nDP 45:40:00 N 006:10:00 E\n\n`;
+    const get = (async (u: string) => (u.endsWith('/fr_asp_v2.txt') ? new Response(zone('UNC', 'OFR', 'ZSM FIGEE (12)') + zone('UNC', 'R', 'R 1')) : new Response('', { status: 404 }))) as typeof fetch;
+    const a = new Airspaces(dir, 'https://exemple.org/x/', get);
+    const read = async () => { const j = JSON.parse((await a.geojson([6, 45, 7, 46]))!.json); return [j.zsm.source, j.features.map((f: any) => f.properties.name + ':' + f.properties.type).join()]; };
+    assert.deepEqual(await read(), ['openaip', 'ZSM FIGEE (12):OFR,R 1:R']);
+    a.zsm = async () => ({ text: zone('ZSM', 'PROTECT', 'ZSM Gypaète du jour'), at: 1e12 });
+    assert.deepEqual(await read(), ['spotair', 'R 1:R,ZSM Gypaète du jour:PARK']);
+    a.zsm = async () => { throw new Error('panne'); };
+    assert.equal((await read())[0], 'openaip');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

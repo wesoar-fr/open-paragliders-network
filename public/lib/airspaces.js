@@ -6,6 +6,12 @@
 // partent du sol (l'appli marque celles à l'altitude du pilote) ; leur nom et leurs limites (▼ plancher – ▲ plafond) le
 // long du bord à partir du zoom LABEL_Z. Sous les obstacles, les pilotes et leurs traces. Un clic sur la carte (ni sur un pilote ni sur un obstacle) donne les zones de cet endroit et leurs
 // limites, en texte (jamais en HTML). Données © openAIP (CC BY-NC 4.0).
+// Les NOTAM (GET /api/v1/notams, à partir du zoom NOTAM_Z) : leurs zones dessinées comme les autres (rouge, orange), et
+// les zones « activées par NOTAM » d'openAIP actives seulement pendant leurs NOTAM ; aucun reçu : grisées, « activation non
+// confirmée » (comme l'appli depuis le 26/12/2026). Le texte du NOTAM, sa source et son heure dans la fiche du clic.
+// NOTAM : SOFIA-Briefing, DGAC / SIA (Licence Ouverte 2.0). Ce qui manque ou n'est pas montré : airnotice.js.
+
+import { AirNotice } from '/lib/airnotice.js';
 
 /** les catégories de l'appli et leur couleur (categories.ts CATEGORIES) */
 const CAT_COLOR = {
@@ -33,17 +39,30 @@ function categoryOf(cls, rawType, name) {
 const fr = /^fr/i.test(navigator.language);
 const T = fr
   ? { cls: 'Classe {c}', gnd: 'Sol', unl: 'Illimité', agl: 'sol', notam: 'Activée par NOTAM', act: 'Active {a} → {b}', none: 'Aucun espace aérien ici', more: '… et {n} autres',
-    types: { R: 'Zone réglementée', P: 'Zone interdite', Q: 'Zone dangereuse', D: 'Zone dangereuse', GSEC: 'Secteur vol à voile', OFR: 'Restriction de survol', TFR: 'Restriction temporaire', TSA: 'Zone militaire temporaire', TRA: 'Zone militaire temporaire', ASRA: 'Zone militaire', MTA: 'Zone militaire' } }
+    notamOld: 'Activée par NOTAM : la dernière réponse a plus de 6 h', unconf: 'Activation non confirmée : aucun NOTAM d’activation reçu', tagUnconf: 'activation non confirmée', zsm: 'ZSM SpotAiR – FFVL', byNotam: 'Activée par NOTAM {n}', src: 'NOTAM SIA (SOFIA-Briefing), reçus le {t}', circle: 'Cercle approché (forme absente du NOTAM)',
+    types: { PARK: 'Zone protégée', R: 'Zone réglementée', P: 'Zone interdite', Q: 'Zone dangereuse', D: 'Zone dangereuse', GSEC: 'Secteur vol à voile', OFR: 'Restriction de survol', TFR: 'Restriction temporaire', TSA: 'Zone militaire temporaire', TRA: 'Zone militaire temporaire', ASRA: 'Zone militaire', MTA: 'Zone militaire' } }
   : { cls: 'Class {c}', gnd: 'Ground', unl: 'Unlimited', agl: 'AGL', notam: 'Activated by NOTAM', act: 'Active {a} → {b}', none: 'No airspace here', more: '… and {n} more',
-    types: { R: 'Restricted area', P: 'Prohibited area', Q: 'Danger area', D: 'Danger area', GSEC: 'Gliding sector', OFR: 'Overflight restriction', TFR: 'Temporary restriction', TSA: 'Temporary segregated area', TRA: 'Temporary reserved area', ASRA: 'Military area', MTA: 'Military training area' } };
+    notamOld: 'Activated by NOTAM: the last answer is over 6 h old', unconf: 'Activation not confirmed: no activation NOTAM received', tagUnconf: 'activation not confirmed', zsm: 'ZSM SpotAiR – FFVL', byNotam: 'Activated by NOTAM {n}', src: 'NOTAM SIA (SOFIA-Briefing), received {t}', circle: 'Approximate circle (no shape in the NOTAM)',
+    types: { PARK: 'Protected area', R: 'Restricted area', P: 'Prohibited area', Q: 'Danger area', D: 'Danger area', GSEC: 'Gliding sector', OFR: 'Overflight restriction', TFR: 'Temporary restriction', TSA: 'Temporary segregated area', TRA: 'Temporary reserved area', ASRA: 'Military area', MTA: 'Military training area' } };
 /** zones listées au plus dans la fiche d'un clic */
 const LIST_MAX = 12;
+/** une réponse plus vieille ne dit plus si une zone « par NOTAM » est active (l'appli : NOTAM_TRUST_MS) */
+const NOTAM_TRUST_S = 6 * 3600;
+/** les ids des zones de NOTAM sur la carte (les zones d'openAIP ont les petits) */
+const NOTAM_ID0 = 1e7;
 
 export class AirspaceLayer {
   /** zoom à partir duquel les zones sont demandées et dessinées, puis leurs noms */
   static MIN_Z = 8;
   static LABEL_Z = 9;
   static LAYERS = ['asp-fill', 'asp-band', 'asp-casing', 'asp-line', 'asp-line-dash', 'asp-label'];
+  /** zoom à partir duquel les NOTAM sont demandés (le serveur sert 3 × 2 cases de 2° au plus) */
+  static NOTAM_Z = 8.5;
+  /** NOTAM redemandés après (s) ; plus tôt quand le serveur attendait encore SOFIA */
+  static NOTAM_EVERY = 600;
+  static NOTAM_RETRY = 15;
+  /** ce qui n'est pas arrivé (un pays, une case de NOTAM, le réseau) redemandé après (s) */
+  static RETRY = 60;
   /** la vue demandée : bornée autour du centre (une vue 3D inclinée va jusqu'à l'horizon), arrondie aux degrés entiers ;
    *  le serveur ne sert pas plus de 8° de côté */
   static HALF_LAT = 3;
@@ -55,9 +74,24 @@ export class AirspaceLayer {
    * @param map    la carte MapLibre, déjà chargée
    * @param opt.before  la couche sous laquelle les poser
    * @param opt.busy    (point) => true quand un clic à cet endroit est pour autre chose (un pilote)
+   * @param opt.notams  le serveur sert les NOTAM (GET /api/v1 : notams)
    */
   constructor(map, opt = {}) {
     this.map = map;
+    this.notamsOn = opt.notams === true;
+    /** les zones d'openAIP données à la carte, par leur clé k ; ce que les NOTAM leur changent ; les ids des zones de NOTAM */
+    this.byK = new Map();
+    this.changes = new Map();
+    this.notamIds = [];
+    this.notamAsked = { key: '', at: 0, wait: 0, box: null, loading: false };
+    this.notamSeq = 0;
+    /** les dernières réponses, pour la pastille (airnotice.js) */
+    this.notams = null;
+    this.notamError = false;
+    this.notamFeats = [];
+    this.air = { isos: null, zsm: null, error: false, bad: false, loading: false, at: 0 };
+    this.notice = new AirNotice();
+    map.addControl(this.notice, 'top-left');
     this.busy = opt.busy ?? (() => false);
     this.have = null;
     this.seq = 0;
@@ -66,9 +100,11 @@ export class AirspaceLayer {
     /** les zones déjà données à la carte : une nouvelle vue n'y ajoute que les siennes */
     this.feed = sourceFeed(map, 'airspaces');
     this.seen = new Set();
-    map.on('moveend', () => this.update());
+    map.on('moveend', () => { this.update(); this.updateNotams(); this.tell(); });
     map.on('click', e => this.click(e));
     this.update();
+    this.tell();
+    setInterval(() => { this.update(); this.updateNotams(); this.relook(); this.tell(); }, AirspaceLayer.NOTAM_RETRY * 1000);
   }
 
   /** la vue à demander [ouest, sud, est, nord], en degrés entiers ; null sous MIN_Z */
@@ -82,25 +118,140 @@ export class AirspaceLayer {
   }
 
   async update() {
-    const b = this.wanted(), h = this.have;
-    // déjà là : la vue est dans ce qui a été lu
-    if (!b || (h && b[0] >= h[0] && b[1] >= h[1] && b[2] <= h[2] && b[3] <= h[3])) return;
+    const b = this.wanted(), h = this.have, A = this.air, now = Date.now() / 1000;
+    // déjà là : la vue est dans ce qui a été lu ; ce qui a manqué est redemandé
+    if (!b || (h && b[0] >= h[0] && b[1] >= h[1] && b[2] <= h[2] && b[3] <= h[3] && !(A.bad && now - A.at >= AirspaceLayer.RETRY))) return;
     const seq = ++this.seq;
+    A.loading = true; A.at = now;
+    this.tell();
     try {
       const r = await mapBusy(fetch('/api/v1/airspaces?bbox=' + b.join(',')));
-      if (!r.ok || seq !== this.seq) return;
+      if (seq !== this.seq) return;
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       const fc = await mapBusy(r.json());
       if (seq !== this.seq) return;
       this.have = b;
-      if (this.seen.size > AirspaceLayer.KEEP) { this.seen.clear(); this.feed.clear(); }
-      this.feed.add(AirspaceLayer.dress(fc, this.seen));
-    } catch { /* réseau coupé : redemandé au prochain déplacement */ }
+      A.isos = fc.countries ?? null; A.zsm = fc.zsm ?? null; A.error = false; A.loading = false;
+      A.bad = (A.isos ?? []).some(c => c.state === 'failed');
+      if (this.seen.size > AirspaceLayer.KEEP) { this.seen.clear(); this.feed.clear(); this.byK.clear(); this.notamIds = []; this.notamFeats = []; this.notamAsked.key = ''; }
+      const feats = AirspaceLayer.dress(fc, this.seen, this.changes);
+      for (const f of feats) if (f.properties.k) this.byK.set(f.properties.k, f);
+      this.feed.add(feats);
+      this.updateNotams();
+    } catch { if (seq === this.seq) { A.error = A.bad = true; A.loading = false; } /* redemandé après RETRY s */ }
+    this.tell();
+  }
+
+  /** les cases de 2° des NOTAM à demander [ouest, sud, est, nord] : celles de la vue, 3 de large et 2 de haut au plus
+   *  autour du centre ; null sous NOTAM_Z */
+  notamBox() {
+    const m = this.map;
+    if (!this.notamsOn || m.getZoom() < AirspaceLayer.NOTAM_Z) return null;
+    const b = m.getBounds(), c = m.getCenter(), G = 2;
+    const cx = Math.floor(c.lng / G), cy = Math.floor(c.lat / G);
+    let w = Math.floor(Math.max(b.getWest(), -180) / G), e = Math.ceil(Math.min(b.getEast(), 180) / G) - 1;
+    let s = Math.floor(Math.max(b.getSouth(), -84) / G), n = Math.ceil(Math.min(b.getNorth(), 84) / G) - 1;
+    w = Math.max(w, cx - 1); e = Math.min(e, cx + 1);
+    // deux rangées : celle du centre et la plus proche de lui
+    if (n - s > 1) { const up = c.lat / G - cy >= 0.5; s = up ? cy : cy - 1; n = s + 1; }
+    return [w * G, s * G, (e + 1) * G, (n + 1) * G];
+  }
+
+  /** redemande les NOTAM de la vue quand elle a changé de cases, qu'ils ont NOTAM_EVERY s, ou que le serveur attendait SOFIA */
+  async updateNotams() {
+    const b = this.notamBox();
+    if (!b) return;
+    const key = b.join(','), a = this.notamAsked, now = Date.now() / 1000;
+    if (key === a.key && (a.loading || now - a.at < a.wait)) return;
+    // une autre vue : ce que disait la réponse d'avant n'est pas pour elle
+    if (key !== a.key) { this.notams = null; this.notamError = false; }
+    const seq = ++this.notamSeq, ask = this.notamAsked = { key, at: now, wait: AirspaceLayer.RETRY, box: b, loading: true };
+    this.tell();
+    try {
+      const r = await mapBusy(fetch('/api/v1/notams?bbox=' + key));
+      if (seq !== this.notamSeq) return;
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await mapBusy(r.json());
+      if (seq !== this.notamSeq) return;
+      ask.wait = j.pending === true ? AirspaceLayer.NOTAM_RETRY : j.missing?.length ? AirspaceLayer.RETRY : AirspaceLayer.NOTAM_EVERY;
+      this.notamError = false;
+      this.notams = j;
+      this.applyNotams(j);
+    } catch { if (seq === this.notamSeq) this.notamError = true; /* redemandé après RETRY s */ }
+    ask.loading = false;
+    this.tell();
+  }
+
+  /** les fenêtres d'activation commencent et finissent pendant que la page est ouverte : les zones concernées redessinées */
+  relook() {
+    const src = this.map.getSource('airspaces');
+    if (!src) return;
+    const now = Date.now() / 1000, add = [], sig = P => [P.ign, P.hide, P.label].join('|');
+    const look = (f, ch) => {
+      const P = f.properties;
+      if (!P.act && !P.watch) return;
+      const was = sig(P);
+      AirspaceLayer.look(P, now, ch);
+      if (sig(P) !== was) add.push(f);
+    };
+    for (const [k, f] of this.byK) look(f, this.changes.get(k));
+    for (const f of this.notamFeats) look(f);
+    if (add.length) void src.updateData({ add });
+  }
+
+  /** l'état des données de la vue, pour la pastille */
+  tell() {
+    const m = this.map, b = m.getBounds(), view = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], A = this.air, j = this.notams;
+    const seen = f => { const x = f.bb ??= boxOf(f); return x[0] <= view[2] && x[2] >= view[0] && x[1] <= view[3] && x[3] >= view[1]; };
+    const near = m.getZoom() >= AirspaceLayer.NOTAM_Z, inAir = m.getZoom() >= AirspaceLayer.MIN_Z;
+    // les NOTAM sans tracé dont le cercle Q) touche la vue
+    const kx = 111195 * Math.cos(((view[1] + view[3]) / 2) * Math.PI / 180);
+    const texts = (j?.texts ?? []).filter(({ at }) => !at || Math.hypot(Math.max(view[0] - at[0], 0, at[0] - view[2]) * kx, Math.max(view[1] - at[1], 0, at[1] - view[3]) * 111195) <= at[2]);
+    let unconfirmed = 0;
+    if (near) for (const k of this.changes.keys()) { const f = this.byK.get(k); if (f?.properties.unconf && seen(f)) unconfirmed++; }
+    this.notice.set({
+      now: Date.now() / 1000, view,
+      air: { zoom: inAir, some: !inAir || [...this.byK.values()].some(seen), loading: A.loading, error: A.error, isos: A.isos, zsm: A.zsm },
+      notam: {
+        off: !this.notamsOn, zoom: near, loading: this.notamAsked.loading || j?.pending === true, error: this.notamError && !j, box: this.notamAsked.box,
+        at: j?.cells?.length ? Math.min(...j.cells.map(c => c.at)) : 0, missing: j?.missing ?? [], bad: j?.bad ?? 0,
+        drawn: new Set(this.notamFeats.filter(seen).map(f => f.properties.name)).size, unconfirmed, texts, more: (j?.textCount ?? 0) - (j?.texts?.length ?? 0),
+      },
+    });
+  }
+
+  /** les zones de NOTAM remplacent les précédentes ; les zones d'openAIP changées (ou rendues) sont redessinées */
+  applyNotams(j) {
+    const src = this.map.getSource('airspaces');
+    if (!src) return;
+    const changes = new Map(Object.entries(j.zones ?? {}));
+    const touched = new Set([...this.changes.keys(), ...changes.keys()]);
+    this.changes = changes;
+    const add = [];
+    for (const k of touched) {
+      const f = this.byK.get(k);
+      if (!f) continue;
+      AirspaceLayer.look(f.properties, Date.now() / 1000, changes.get(k));
+      add.push(f);
+    }
+    const notams = [];
+    for (const f of j.features ?? []) {
+      if (!f?.geometry || !f.properties) continue;
+      f.id = NOTAM_ID0 + notams.length;
+      f.properties.o = -bboxArea(f) - 1e-9;
+      AirspaceLayer.look(f.properties, Date.now() / 1000);
+      notams.push(f);
+    }
+    this.notamFeats = notams;
+    const remove = this.notamIds.filter(id => id >= NOTAM_ID0 + notams.length);
+    this.notamIds = notams.map(f => f.id);
+    void src.updateData({ remove, add: [...add, ...notams] });
   }
 
   /** à chaque zone ce que l'appli dessine : sa couleur, tirets, pas active en ce moment, partie du sol, son texte ;
    *  les grandes d'abord, les petites dessinées dessus (`o`, l'ordre des couches). `seen` : les zones déjà sur la carte,
    *  laissées de côté ; les nouvelles y entrent */
-  static dress(fc, seen) {
+  static dress(fc, seen, changes = new Map()) {
     const now = Date.now() / 1000;
     const feats = [];
     for (const f of fc?.features ?? []) {
@@ -111,31 +262,53 @@ export class AirspaceLayer {
       f.id = seen.size;
       feats.push(f);
     }
-    const area = f => { const c = f.geometry.coordinates?.[0] ?? []; let w = 180, e = -180, s = 90, n = -90; for (const [x, y] of c) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); } return (e - w) * (n - s); };
     for (const f of feats) {
-      const P = f.properties, cat = categoryOf(P.cls, P.type, P.name);
-      P.o = -area(f);
-      const windows = String(P.act ?? '').split(',').filter(Boolean).map(x => x.split('/').map(Number));
-      const off = P.notam === true || (windows.length > 0 && !windows.some(([a, b]) => a <= now && now < b));
-      P.color = CAT_COLOR[cat] ?? CAT_COLOR.OTHER;
-      P.dashed = cat === 'TMZ' || cat === 'RMZ' || cat === 'GSEC' || off;
-      P.ign = off;
-      P.low = P.lowerRef === 'GND' || P.lowerRef === 'AGL' || (P.lowerM !== null && P.lowerM !== undefined && Number(P.lowerM) <= 0);
-      P.label = `${P.name}  ▼ ${limit(P.lower, P.lowerM, P.lowerRef)} – ▲ ${limit(P.upper, P.upperM, P.upperRef)}${P.notam === true ? (fr ? '  (activation par NOTAM)' : '  (activated by NOTAM)') : off ? (fr ? '  (inactive)' : '  (inactive)') : ''}`;
+      f.properties.o = -bboxArea(f);
+      AirspaceLayer.look(f.properties, now, f.properties.k ? changes.get(f.properties.k) : undefined);
     }
     return feats.sort((a, b) => a.properties.o - b.properties.o);
+  }
+
+  /** ce que l'appli dessine d'une zone (couleur, tirets, pas active, partie du sol, cachée, texte) ; `ch` : ce que les
+   *  NOTAM lui changent (GET /api/v1/notams : fenêtres, surveillée, numéros, heure de la réponse) */
+  static look(P, now, ch) {
+    if (P.act0 === undefined) { P.act0 = P.act ?? ''; P.notam0 = P.notam; }
+    P.act = ch ? ch.act : P.act0;
+    P.notam = ch ? false : P.notam0;
+    P.watch = !!ch?.watch;
+    P.nIds = ch?.notams ?? '';
+    if (ch) P.nAt = ch.at;
+    const cat = categoryOf(P.cls, P.type, P.name);
+    const windows = String(P.act ?? '').split(',').filter(Boolean).map(x => x.split('/').map(Number));
+    const on = windows.some(([a, b]) => a <= now && now < b);
+    // surveillée sans NOTAM en cours : en tirets comme « par NOTAM » si la réponse est vieille ; sinon, aucun NOTAM reçu :
+    // « activation non confirmée » ; ses NOTAM tous finis : cachée
+    const old = P.watch && !on && now - Number(P.nAt || 0) >= NOTAM_TRUST_S;
+    P.unconf = P.watch && !old && !windows.length;
+    const off = P.notam === true || old || (windows.length > 0 && !on) || (P.watch && !on);
+    P.hide = P.watch && !old && windows.length > 0 && !windows.some(([, b]) => b > now);
+    P.color = CAT_COLOR[cat] ?? CAT_COLOR.OTHER;
+    P.dashed = cat === 'TMZ' || cat === 'RMZ' || cat === 'GSEC' || off;
+    P.ign = off;
+    P.low = P.lowerRef === 'GND' || P.lowerRef === 'AGL' || (P.lowerM !== null && P.lowerM !== undefined && Number(P.lowerM) <= 0);
+    const tag = P.notam === true || old ? (fr ? '  (activation par NOTAM)' : '  (activated by NOTAM)') : P.unconf ? `  (${T.tagUnconf})` : P.nt ? '  NOTAM' : off ? (fr ? '  (inactive)' : '  (inactive)') : '';
+    P.label = `${P.nt ? 'NOTAM ' : ''}${P.name}  ▼ ${limit(P.lower, P.lowerM, P.lowerRef)} – ▲ ${limit(P.upper, P.upperM, P.upperRef)}${P.nt ? '' : tag}`;
   }
 
   addLayers(before) {
     const m = this.map;
     m.addSource('airspaces', {
       type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3, maxzoom: 13,
-      attribution: fr ? 'Espaces aériens © <a href="https://www.openaip.net">openAIP</a> (CC BY-NC 4.0)' : 'Airspaces © <a href="https://www.openaip.net">openAIP</a> (CC BY-NC 4.0)',
+      attribution: (fr ? 'Espaces aériens © <a href="https://www.openaip.net">openAIP</a> (CC BY-NC 4.0)' : 'Airspaces © <a href="https://www.openaip.net">openAIP</a> (CC BY-NC 4.0)')
+        + (this.notamsOn ? ' · NOTAM <a href="https://sofia-briefing.aviation-civile.gouv.fr">SIA</a>' : ''),
     });
     const at = before && m.getLayer(before) ? before : undefined;
-    const z = AirspaceLayer.MIN_Z, add = l => m.addLayer({ source: 'airspaces', minzoom: z, ...l }, at);
+    const z = AirspaceLayer.MIN_Z, add0 = l => m.addLayer({ source: 'airspaces', minzoom: z, ...l }, at);
     const is = p => ['==', ['get', p], true];
     const ign = is('ign'), low = is('low'), color = ['get', 'color'];
+    // une zone « par NOTAM » dont les NOTAM sont finis n'est pas dessinée (look : hide)
+    const shown = ['!=', ['get', 'hide'], true];
+    const add = l => add0({ ...l, filter: l.filter ? ['all', shown, l.filter] : shown });
     // pâle dézoomé : 40 % au zoom 9, entier au zoom de vol (le bord et le texte non)
     const fade = v => ['interpolate', ['linear'], ['zoom'], 9, ['*', 0.4, v], FLY_ZOOM, v];
     const order = { 'line-sort-key': ['get', 'o'] };
@@ -169,7 +342,7 @@ export class AirspaceLayer {
     if (ob.length && m.queryRenderedFeatures([[p.x - r, p.y - r], [p.x + r, p.y + r]], { layers: ob }).length) return;
     const seen = new Set(), zones = [];
     for (const f of m.queryRenderedFeatures(p, { layers: ['asp-fill'] })) {
-      const P = f.properties, key = [P.name, P.lower, P.upper].join('|');
+      const P = f.properties, key = [P.name, P.lower, P.upper, P.nt ?? ''].join('|');
       if (seen.has(key)) continue;
       seen.add(key);
       zones.push(P);
@@ -190,6 +363,16 @@ export class AirspaceLayer {
       d.append(document.createElement('br'), `${limit(z.lower, z.lowerM, z.lowerRef)} – ${limit(z.upper, z.upperM, z.upperRef)}`);
       const act = activation(z);
       if (act) d.append(document.createElement('br'), act);
+      if (z.nt) {
+        // le texte du NOTAM tel que reçu, en texte (jamais en HTML)
+        const pre = document.createElement('div');
+        pre.className = 'asp-notam';
+        pre.textContent = String(z.nt);
+        d.append(pre);
+        if (z.circle === true || z.circle === 'true') d.append(T.circle, document.createElement('br'));
+      }
+      if (z.zsm === true || z.zsm === 'true') d.append(document.createElement('br'), Object.assign(document.createElement('small'), { textContent: T.zsm }));
+      if (z.nt || z.nIds) d.append(Object.assign(document.createElement('small'), { textContent: T.src.replace('{t}', when(Number(z.nAt))) }));
       box.append(d);
     }
     if (zones.length > LIST_MAX) box.append(Object.assign(document.createElement('div'), { textContent: T.more.replace('{n}', zones.length - LIST_MAX) }));
@@ -211,7 +394,20 @@ function limit(text, m, ref) {
 function activation(z) {
   if (z.notam === true || z.notam === 'true') return T.notam;
   const now = Date.now() / 1000;
-  const when = t => new Date(t * 1000).toLocaleString(fr ? 'fr-FR' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const w = String(z.act ?? '').split(',').map(x => x.split('/').map(Number)).filter(([a, b]) => b > now).slice(0, 2);
-  return w.map(([a, b]) => T.act.replace('{a}', when(a)).replace('{b}', when(b))).join(' ; ');
+  const w = String(z.act ?? '').split(',').filter(Boolean).map(x => x.split('/').map(Number)).filter(([a, b]) => b > now).slice(0, 2);
+  const watched = z.watch === true || z.watch === 'true';
+  if (watched && !w.some(([a, b]) => a <= now && now < b) && now - Number(z.nAt || 0) >= NOTAM_TRUST_S) return T.notamOld;
+  if (z.unconf === true || z.unconf === 'true') return T.unconf;
+  const out = w.map(([a, b]) => T.act.replace('{a}', when(a)).replace('{b}', b >= 4102444800 ? '…' : when(b))).join(' ; ');
+  return z.nIds ? [T.byNotam.replace('{n}', z.nIds), out].filter(Boolean).join(' · ') : out;
 }
+
+const when = t => new Date(t * 1000).toLocaleString(fr ? 'fr-FR' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/** la boîte d'une zone [ouest, sud, est, nord], et son aire (degrés²) : les grandes dessinées d'abord */
+function boxOf(f) {
+  let w = 180, e = -180, s = 90, n = -90;
+  for (const [x, y] of f.geometry.coordinates?.[0] ?? []) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
+  return [w, s, e, n];
+}
+function bboxArea(f) { const [w, s, e, n] = boxOf(f); return (e - w) * (n - s); }

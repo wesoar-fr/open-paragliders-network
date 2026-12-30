@@ -3,6 +3,8 @@
 html, body { height: 100%; margin: 0; font: 16px/1.35 system-ui, sans-serif; color: var(--ink); background: var(--card); }
 #map { position: fixed; inset: 0; }
 #card { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); max-width: 420px; max-height: 48vh; overflow: auto; margin: 0 auto; padding: 12px 14px; box-sizing: border-box; background: var(--card); border-radius: 12px; box-shadow: 0 2px 12px rgba(0, 0, 0, .3); }
+/* la pastille des espaces aériens (airnotice.js) à côté de la fiche, qui peut monter jusqu'en haut */
+@media (min-width: 900px) { .maplibregl-ctrl-top-left { left: 400px; } }
 @media (min-width: 900px) { #card { right: auto; width: 380px; margin: 0; max-height: calc(100vh - 24px); } }
 h1 { margin: 0; font-size: 1.15rem; }
 h2 { margin: 12px 0 4px; font-size: .8rem; color: var(--soft); text-transform: uppercase; letter-spacing: .04em; }
@@ -26,6 +28,8 @@ dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ob-pop { color: #1d2330; font-size: 13px; line-height: 1.35; }
 .ob-pop strong { color: #c8102e; }
 .asp-pop { color: #1d2330; font-size: 13px; line-height: 1.35; max-height: 40vh; overflow: auto; }
+.asp-notam { margin: 4px 0; white-space: pre-wrap; font: 11px/1.3 ui-monospace, Menlo, Consolas, monospace; color: #3b4150; }
+.asp-pop small { color: #6b7280; }
 .asp-pop > div + div { margin-top: 6px; padding-top: 6px; border-top: 1px solid #e2e4e9; }
 .pilot-icon { width: 34px; height: 34px; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .45)); }
 .pilot-icon canvas { width: 34px; height: 34px; display: block; }

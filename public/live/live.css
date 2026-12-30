@@ -98,4 +98,6 @@ label > select { margin-top: 2px; color: var(--fg); }
 .ob-pop { color: #1d2330; font-size: 13px; line-height: 1.35; }
 .ob-pop strong { color: #c8102e; }
 .asp-pop { color: #1d2330; font-size: 13px; line-height: 1.35; max-height: 40vh; overflow: auto; }
+.asp-notam { margin: 4px 0; white-space: pre-wrap; font: 11px/1.3 ui-monospace, Menlo, Consolas, monospace; color: #3b4150; }
+.asp-pop small { color: #6b7280; }
 .asp-pop > div + div { margin-top: 6px; padding-top: 6px; border-top: 1px solid #e2e4e9; }

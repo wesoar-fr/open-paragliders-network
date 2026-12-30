@@ -2,11 +2,15 @@
 // v2), que le serveur va chercher lui-même (storage.openaip.net n'envoie pas d'en-tête CORS). Un pays est lu la
 // première fois qu'une carte regarde chez lui, gardé en mémoire et dans DATA_DIR/airspaces/, et redemandé au plus une
 // fois par mois (If-Modified-Since ; WeSoar, 09/12/2026 : « une fois par mois c'est largement suffisant »). Les pages reçoivent en GeoJSON les zones d'une vue : GET /api/v1/airspaces?bbox=.
+// Les ZSM (nids du gypaète, saison du 1er novembre au 15 août) viennent de SpotAiR – FFVL quand le serveur les lit
+// (appdata.ts), à la place de la copie figée d'openAIP, comme dans l'appli. La réponse dit aussi d'où et de quand vient
+// chaque pays de la vue, et ceux qui manquent (WeSoar, 30/12/2026).
 // Données openAIP sous CC BY-NC 4.0 (© openAIP / Garrecht Avionik GmbH) : montrées gratuitement, jamais vendues.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { parseOpenAir, type Zone } from './openair.ts';
 
 type Box = [number, number, number, number];
@@ -89,7 +93,9 @@ export function countriesFor(b: Box): string[] {
 }
 
 /** une zone prête à partir : ses propriétés et son contour arrondis une fois pour toutes */
-interface Ready { key: string; bbox: Box; until: number; props: Record<string, string | number | boolean | null>; ring: [number, number][] }
+interface Ready { key: string; bbox: Box; until: number; props: Record<string, string | number | boolean | null>; ring: [number, number][]; act: [number, number][] }
+/** une zone de la vue telle que les NOTAM la lisent (notams.ts linkActivations) */
+export interface ViewZone { k: string; name: string; type: string; notam: boolean; act: [number, number][]; bbox: Box }
 interface Country { zones: Ready[]; checked: number; modified: string; failed: number; loading: Promise<void> | null; used: number; stamp: number }
 
 const r5 = (v: number) => Math.round(v * 1e5) / 1e5;
@@ -109,10 +115,12 @@ export function readyZones(text: string): Ready[] {
     if (z.lower.m !== null && z.lower.ref !== 'AGL' && z.lower.ref !== 'GND' && z.lower.m >= HIGH_FLOOR_M) continue;
     const ring = z.ring.map(([lo, la]) => [r5(lo), r5(la)] as [number, number]);
     const until = z.act.length ? Math.max(...z.act.map(a => a[1])) : Infinity;
+    const key = [z.name, z.lower.text, z.upper.text, ring[0][0].toFixed(3), ring[0][1].toFixed(3)].join('|');
     out.push({
-      key: [z.name, z.lower.text, z.upper.text, ring[0][0].toFixed(3), ring[0][1].toFixed(3)].join('|'), bbox: z.bbox, until, ring,
+      key, bbox: z.bbox, until, ring, act: z.act,
       props: {
-        name: z.name, cls: z.cls, type: z.type, kind: kindOf(z),
+        // k : la clé courte de la zone, par laquelle les NOTAM de la vue la changent (GET /api/v1/notams)
+        k: createHash('sha1').update(key).digest('base64url').slice(0, 10), name: z.name, cls: z.cls, type: z.type, kind: kindOf(z),
         lower: z.lower.text, lowerM: z.lower.m, lowerRef: z.lower.ref, upper: z.upper.text, upperM: z.upper.m, upperRef: z.upper.ref,
         // les fenêtres d'activation, « début/fin » en secondes UTC séparées par des virgules ; notam : activée par NOTAM
         act: z.act.map(a => `${a[0]}/${a[1]}`).join(','), notam: z.notam,
@@ -122,12 +130,21 @@ export function readyZones(text: string): Ready[] {
   return out;
 }
 
-export interface Answer { json: string; gz: Buffer | null }
+/** complete : aucun pays de la vue ne manque */
+export interface Answer { json: string; gz: Buffer | null; complete: boolean }
+/** l'état d'un pays de la vue : ok ; old : pas relu quand il le fallait, la copie d'avant sert ; none : openAIP n'y publie
+ *  aucune zone ; failed : pas chargé */
+export type CountryState = 'ok' | 'old' | 'none' | 'failed';
+export type ZsmSource = () => Promise<{ text: string; at: number } | null>;
+const isOpenAipZsm = (z: Ready) => /^ZSM\b/i.test(String(z.props.name));
 
 export class Airspaces {
   private countries = new Map<string, Country>();
   private answers = new Map<string, { at: number; a: Answer }>();
   private stamp = 0;
+  /** les ZSM de SpotAiR – FFVL (AppData.publicZsm) ; null : celles d'openAIP */
+  zsm: ZsmSource | null = null;
+  private zsmRead: { at: number; zones: Ready[] } | null = null;
   private readonly dir: string;
   private readonly base: string;
   private readonly get: typeof fetch;
@@ -142,23 +159,57 @@ export class Airspaces {
   async geojson(b: Box): Promise<Answer | null> {
     const isos = countriesFor(b);
     if (!(b[2] > b[0] && b[3] > b[1]) || b[2] - b[0] > MAX_SPAN || b[3] - b[1] > MAX_SPAN) return null;
-    await Promise.all(isos.map(iso => this.country(iso)));
-    const key = b.join(',') + '|' + isos.map(iso => this.countries.get(iso)?.stamp ?? 0).join(',');
+    const zsm = await this.load(isos);
+    const key = b.join(',') + '|' + (zsm?.at ?? 0) + '|' + isos.map(iso => { const c = this.countries.get(iso); return c ? `${c.stamp}/${c.checked}/${c.failed}` : 0; }).join(',');
     const t = this.now(), hit = this.answers.get(key);
     if (hit && t - hit.at < ANSWER_MS) return hit.a;
-    const seen = new Set<string>(), features: unknown[] = [], nowS = t / 1000;
-    for (const iso of isos) for (const z of this.countries.get(iso)?.zones ?? []) {
-      // dans la vue, encore active, une fois (une zone de frontière est dans les fichiers des deux pays)
-      if (z.bbox[0] > b[2] || z.bbox[2] < b[0] || z.bbox[1] > b[3] || z.bbox[3] < b[1] || z.until < nowS || seen.has(z.key)) continue;
-      seen.add(z.key);
-      features.push({ type: 'Feature', properties: z.props, geometry: { type: 'Polygon', coordinates: [z.ring] } });
-    }
-    const json = JSON.stringify({ type: 'FeatureCollection', features });
-    const a: Answer = { json, gz: json.length > 1024 ? gzipSync(json, { level: 6 }) : null };
+    const features = this.inView(b, isos, zsm).map(z => ({ type: 'Feature', properties: z.props, geometry: { type: 'Polygon', coordinates: [z.ring] } }));
+    const countries = isos.map(iso => {
+      const c = this.countries.get(iso), bad = !c || c.failed > c.checked;
+      const state: CountryState = c?.zones.length ? (bad ? 'old' : 'ok') : bad || !c?.checked ? 'failed' : 'none';
+      // checked : relu chez openAIP ; modified : la date du fichier (s)
+      return { iso, state, checked: Math.floor((c?.checked ?? 0) / 1000), modified: Math.floor((Date.parse(c?.modified ?? '') || 0) / 1000) };
+    });
+    const json = JSON.stringify({ type: 'FeatureCollection', countries, zsm: zsm ? { source: 'spotair', at: Math.floor(zsm.at / 1000) } : { source: 'openaip', at: 0 }, features });
+    const a: Answer = { json, gz: json.length > 1024 ? gzipSync(json, { level: 6 }) : null, complete: !countries.some(c => c.state === 'failed') };
     this.answers.delete(key);
     this.answers.set(key, { at: t, a });
     while (this.answers.size > KEEP_ANSWERS) this.answers.delete(this.answers.keys().next().value!);
     return a;
+  }
+
+  /** les zones d'une vue, encore actives, pour les NOTAM ; [] : vue trop large */
+  async zonesIn(b: Box): Promise<ViewZone[]> {
+    const isos = countriesFor(b);
+    const zsm = await this.load(isos);
+    return this.inView(b, isos, zsm).map(z => ({ k: String(z.props.k), name: String(z.props.name), type: String(z.props.type), notam: z.props.notam === true, act: z.act, bbox: z.bbox }));
+  }
+
+  /** les pays et les ZSM prêts ; rend les ZSM de SpotAiR, null : celles d'openAIP servent */
+  private async load(isos: string[]): Promise<{ at: number; zones: Ready[] } | null> {
+    const [z] = await Promise.all([this.zsm?.().catch(() => null) ?? null, ...isos.map(iso => this.country(iso))]) as [Awaited<ReturnType<ZsmSource>>, ...unknown[]];
+    if (!z) return null;
+    if (this.zsmRead?.at !== z.at) {
+      const zones = readyZones(z.text);
+      for (const r of zones) { r.props.type = 'PARK'; r.props.zsm = true; r.props.kind = 'o'; }
+      this.zsmRead = { at: z.at, zones };
+    }
+    return this.zsmRead;
+  }
+
+  /** les zones de la vue, encore actives, une fois (une zone de frontière est dans les fichiers des deux pays) */
+  private inView(b: Box, isos: string[], zsm: { zones: Ready[] } | null): Ready[] {
+    const seen = new Set<string>(), out: Ready[] = [], nowS = this.now() / 1000;
+    const take = (zones: Ready[], skipZsm: boolean) => {
+      for (const z of zones) {
+        if (z.bbox[0] > b[2] || z.bbox[2] < b[0] || z.bbox[1] > b[3] || z.bbox[3] < b[1] || z.until < nowS || seen.has(z.key) || (skipZsm && isOpenAipZsm(z))) continue;
+        seen.add(z.key);
+        out.push(z);
+      }
+    };
+    for (const iso of isos) take(this.countries.get(iso)?.zones ?? [], !!zsm);
+    if (zsm) take(zsm.zones, false);
+    return out;
   }
 
   /** un pays prêt : de la mémoire, sinon du disque, sinon d'openAIP ; redemandé en arrière-plan une fois par mois */
