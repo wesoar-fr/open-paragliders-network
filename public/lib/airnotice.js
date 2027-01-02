@@ -121,11 +121,13 @@ const CSS = `
 .air-note{font:13px/1.4 system-ui,sans-serif;color:#1d2330}
 .maplibregl-ctrl-top-left .air-note{max-width:min(340px,calc(100vw - 70px))}
 .air-chip{display:flex;align-items:center;gap:7px;max-width:100%;padding:5px 11px;border:0;border-radius:999px;background:rgba(255,255,255,.95);color:#1d2330;box-shadow:0 1px 6px rgba(0,0,0,.25);font:600 12.5px/1.3 system-ui,sans-serif;text-align:left;cursor:pointer}
-.air-chip:hover{background:#fff}
 .air-chip:focus-visible{outline:2px solid #0b6bcb;outline-offset:2px}
 .air-chip i{flex:none;width:9px;height:9px;border-radius:50%;background:#8a94a6}
 .air-chip.warn{background:#fff1dc;color:#7a3d00}
 .air-chip.warn i{background:#e8590c}
+/* plus précis que « .maplibregl-ctrl button:not(:disabled):hover » de MapLibre, qui rendait la pastille transparente */
+.air-note button.air-chip:not(:disabled):hover{background:#e6edf6}
+.air-note button.air-chip.warn:not(:disabled):hover{background:#ffdfb3}
 .air-panel{margin-top:6px;padding:10px 12px;overflow:auto;border-radius:10px;background:#fff;box-shadow:0 2px 14px rgba(0,0,0,.28)}
 .air-panel header{display:flex;align-items:center;gap:8px;font-weight:700}
 .air-panel header span{flex:1}
