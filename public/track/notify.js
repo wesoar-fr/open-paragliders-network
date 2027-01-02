@@ -53,6 +53,12 @@ async function subscription(create) {
   return sub;
 }
 
+/** notifications voulues pour ce lien, sur ce navigateur : Chrome résilie l'abonnement quand la permission du site tombe
+ *  (sur Android, l'icône installée comme application lui impose la sienne) ; permission revenue, `check` se réabonne */
+const WANT = 'opn.notif:' + token;
+const wanted = () => { try { return localStorage.getItem(WANT) === '1'; } catch { return false; } };
+const want = v => { try { if (v) localStorage.setItem(WANT, '1'); else localStorage.removeItem(WANT); } catch { /* stockage refusé : pas de reprise */ } };
+
 /** l'adresse de ce lien, pour que la notification l'ouvre : sous /k/<16 premiers caractères de son empreinte> */
 async function remember() {
   try {
@@ -69,6 +75,7 @@ async function enable() {
       const sub = await subscription(true);
       await remember();
       on = (await post({ on: true, sub: sub.toJSON() })).on;
+      want(on);
     }
   } catch { failed = true; }
   busy = false; render();
@@ -76,6 +83,7 @@ async function enable() {
 
 async function disable() {
   busy = true; render();
+  want(false);
   try {
     const sub = await subscription(false);
     // l'abonnement du navigateur reste : il sert peut-être à d'autres pilotes suivis
@@ -88,13 +96,13 @@ async function disable() {
 async function check() {
   if (!supported || gone || Notification.permission !== 'granted') { on = false; checked = true; render(); return; }
   try {
-    const sub = await subscription(false);
+    const sub = await subscription(wanted());
     if (!sub) on = false;
     else {
       const d = await post({ endpoint: sub.endpoint });
       // abonné ici avant : renvoyé tel quel (clés changées, ou retiré par le serveur après un échec)
-      on = d.on ? (await post({ on: true, sub: sub.toJSON() })).on : false;
-      if (on) await remember();
+      on = d.on || wanted() ? (await post({ on: true, sub: sub.toJSON() })).on : false;
+      if (on) { want(true); await remember(); }
     }
   } catch { /* hors ligne : l'état d'avant */ }
   checked = true;

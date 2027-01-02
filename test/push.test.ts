@@ -3,6 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createDecipheriv, createECDH, createHmac, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { loadConfig } from '../src/config.ts';
 import { parseSub } from '../src/push.ts';
@@ -143,6 +144,14 @@ test('lien de suivi : décollage, posé, posé OK, SOS, alerte levée ; lien rem
   svc.setStatus({ ...dev, state: 'sos' });
   await settle();
   assert.equal(got.length, 6, 'seulement l’envoi refusé (410)');
+});
+
+// Android : une page installée comme application (WebAPK) impose sa permission au site, et Chrome résilie les abonnements.
+// « browser » en tête de display_override : un raccourci. L'iPhone ne lit pas cette clé, et il lui faut « standalone »
+test('page de suivi à l’écran d’accueil : raccourci sur Android, application sur iPhone', () => {
+  const m = JSON.parse(readFileSync(new URL('../public/track/manifest.webmanifest', import.meta.url), 'utf8'));
+  assert.equal(m.display, 'standalone');
+  assert.equal(m.display_override[0], 'browser');
 });
 
 test('sans marque au sol : décollage et posé lus dans la trace découpée en vols', async () => {
