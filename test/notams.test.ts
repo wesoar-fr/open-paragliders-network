@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NotamMap, gridPoints, linkActivations, nmsToZones, notamSchedule, notamShape, type LinkZone, type NotamSource } from '../src/notams.ts';
+import { NotamMap, drawnFor, gridPoints, linkActivations, nmsToZones, notamSchedule, notamShape, type LinkZone, type NotamSource } from '../src/notams.ts';
 import { distance } from '../src/openair.ts';
 
 const NOW = Date.UTC(2026, 11, 30, 12), D = (h: number) => new Date(NOW + h * 3600e3).toISOString().replace(/\.\d+Z$/, 'Z');
@@ -80,4 +80,33 @@ test('la vue : zones, textes sans tracé, et ce qui manque', async () => {
   const m = await view(null, [zone({ name: 'LF-R196A1 (NOTAM)' })]);
   assert.equal(m.a.complete, false);
   assert.deepEqual([m.j.missing, m.j.cells, m.j.zones], [[[6, 44, 8, 46]], [], {}]);
+});
+
+test('NOTAM sans coordonnées dont la zone est déjà dessinée : la référence, le nom, ou l’endroit, les limites et le nombre', () => {
+  const text = (e: string, fg = 'F) SFC G) 400FT AGL') => nmsToZones([notam('QRTTT', e, { from: -48, to: 480, fg })], NOW).texts[0];
+  const S = NOW / 1000, gnd = { text: 'GND', m: 0, ref: 'GND' } as const, top = (ft: number) => ({ text: `${ft} ft AGL`, m: Math.round(ft * 0.3048), ref: 'AGL' as const });
+  const act: [number, number][] = [[S - 1e5, S + 480 * 3600 - 7200]];
+  const z = [
+    zone({ name: 'ZRT COL DU LAUTARET', lower: gnd, upper: top(1300) }), zone({ name: 'ZRT BERGEROL A', lower: gnd, upper: top(2500), act }),
+    zone({ name: 'ZRT BERGEROL B1', lower: gnd, upper: top(1000), act }), zone({ name: 'ZRT AUBENAS - VALS LES BAINS', lower: gnd, upper: top(400) }),
+    zone({ name: 'LF-R71A SALON' }), zone({ name: 'LF-R71B SALON' }), zone({ name: 'LF-R71A COULOIR EST (VOL LIBRE)', type: 'GSEC' }),
+  ];
+  const on = (e: string, fg?: string, zs = z) => drawnFor(text('TRIGGER NOTAM - AIP SUP 115/26 : ' + e, fg), zs);
+  assert.deepEqual(on("CREATION OF A TEMPORARY RESTRICTED AREA 'ZRT COL\nDU LAUTARET' FOR CNRS."), { on: ['ZRT COL DU LAUTARET'], part: false });
+  assert.deepEqual(on("CREATION OF TWO TEMPORARY RESTRICTED AREAS (ZRT) CALLED 'BERGEROL'."), { on: ['ZRT BERGEROL A', 'ZRT BERGEROL B1'], part: false });
+  assert.deepEqual(on("CREATION OF 3 TEMPORARY RESTRICTED AREAS 'ZRT BERGEROL'."), { on: ['ZRT BERGEROL A', 'ZRT BERGEROL B1'], part: true });
+  assert.deepEqual(on('CREATION OF ONE ZRT FOR UNMANNED ACFT IN AUBENAS.'), { on: ['ZRT AUBENAS - VALS LES BAINS'], part: false });
+  assert.deepEqual(on('RESTRICTED AREAS LF-R71 A B USE MODIFICATION'), { on: ['LF-R71A SALON', 'LF-R71B SALON'], part: false });
+  assert.deepEqual(on('RESTRICTED AREAS LF-R71 A B C USE MODIFICATION'), { on: ['LF-R71A SALON', 'LF-R71B SALON'], part: true });
+  // rien n'est affirmé : un autre nombre, un autre endroit, d'autres limites, aucun indice du nom ni de la fin
+  const none = { on: [], part: false };
+  assert.deepEqual(on('CREATION OF 16 TEMPORARY PROHIBITED AREAS FOR UNMANNED ACFT IN AUBENAS.'), none);
+  assert.deepEqual(on('CREATION OF ONE ZRT IN AUBENAS.', undefined, [zone({ ...z[3], bbox: [7.5, 45.3, 7.7, 45.7] })]), none);
+  assert.deepEqual(on('CREATION OF ONE ZRT IN AUBENAS.', 'F) SFC G) 500FT AGL'), none);
+  assert.deepEqual(on('CREATION OF ONE ZRT IN THE ALPS.'), none);
+});
+
+test('la vue : un NOTAM sans coordonnées dit la zone qui est la sienne', async () => {
+  const { j } = await view([notam('QRTTT', "TRIGGER NOTAM - AIP SUP 1/26 : CREATION OF A TEMPORARY AREA 'ZRT GARRIGUES'")], [zone({ name: 'ZRT GARRIGUES' })]);
+  assert.deepEqual([j.textCount, j.texts[0].on, j.texts[0].part], [1, ['ZRT GARRIGUES'], false]);
 });

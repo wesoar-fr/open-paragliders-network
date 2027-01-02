@@ -74,6 +74,7 @@ la clé, et le mot de passe du back-office (aussi dans `data/local.txt`). Clé e
 | `SITES_URL` | paquets de WeSoar | décollages et atterrissages de vol libre (OpenStreetMap) dessinés sur la carte publique et le lien de suivi, comme dans l'appli WS Nav : l'adresse `https://…/` des paquets par carré de 1° (`index.json`, `45_6.json`) ; absent = `https://nav.wesoar.fr/sites/cells/` (un serveur qui les sert lui-même avec `PACKS_DIR` met `https://<son adresse>/data/sites/`), `off` = aucun. Publique dans `GET /api/v1` (`sites`) |
 | `STATIONS_WINDSMOBI` | non | `1` : les balises météo de winds.mobi (FFVL, OpenWindMap / Pioupiou, Holfuy, MeteoSuisse, SLF, METAR…) sur la carte publique et le lien de suivi, lues par le serveur et gardées 3 min par endroit (`GET /api/v1/stations`). Seulement avec l'accord de winds.mobi |
 | `STATIONS_URL` | aucun | un serveur de balises au format de winds.mobi, sa clé dans l'adresse (`https://…/stations.php?key=…`) : le serveur la lui envoie dans l'en-tête `X-WSNav-Key`, jamais aux pages. Mêlé à winds.mobi, une même balise gardée une fois |
+| `WIND_URL` | aucun | le vent prévu de la carte publique (bouton sous le zoom, particules) : le serveur de vent de WS Nav, sa clé dans l'adresse (`https://…/wind.php?key=…`). Lu par le serveur, qui lui envoie la clé dans l'en-tête `X-WSNav-Key`, jamais aux pages ; 24 Mo de cases gardées en mémoire au plus (`GET /api/v1/wind`). `GET /api/v1` dit `wind: true` quand il est servi |
 | `AIRSPACES_URL` | exports d'openAIP | où le serveur lit les espaces aériens de ses cartes (`fr_asp_v2.txt`… par pays, OpenAIR v2) ; absent = `https://storage.openaip.net/openaip-system-exports/`, `off` = aucun. Seul le serveur s'y connecte (rien à ajouter à la CSP des pages). `GET /api/v1` dit `airspaces: true` quand ils sont servis |
 | `VAPID_SUBJECT` | `CONTACT` | qui joindre pour les services de notification (`mailto:…` ou `https://…`) ; sans lui ni `CONTACT` : l'adresse du serveur |
 
@@ -123,13 +124,14 @@ src/readers.ts   accès en lecture au back-office : un code par organisme
 src/http.ts      API HTTP, back-office, fichiers
 src/openair.ts   lecture des fichiers OpenAIR (zones, arcs, cercles, limites)
 src/airspaces.ts espaces aériens des cartes : pays d'une vue, fichiers d'openAIP gardés, GeoJSON d'une vue
+src/wind.ts      vent prévu de la carte publique : index et cases du serveur de vent, gardés
 src/ws.ts        WebSocket
 src/lt24.ts      LiveTrack24
 public/live/     carte publique du jour (servie à /)
 public/admin/    carte du back-office
 public/lib/      partagé : basemap.js (fond et relief), ground-worker.js (le fond fait en images, gardées par le navigateur), air3d.js (pilotes en l'air en 3D), xc.js (distances, triangles,
                  points XContest / CFD), flights.js (découpage en vols), obstacles.js, sites.js, stations.js et airspaces.js
-                 (obstacles, décollages et atterrissages, balises météo, espaces aériens), ground.js (hauteur du sol sous un pilote) ; xc.js et flights.js servent aussi au serveur
+                 (obstacles, décollages et atterrissages, balises météo, espaces aériens), wind.js (vent prévu en particules, carte publique), ground.js (hauteur du sol sous un pilote) ; xc.js et flights.js servent aussi au serveur
 public/track/    page d'un lien de suivi
 public/sos/      page publique des SOS
 public/docs/     doc des développeurs, servie à /docs/

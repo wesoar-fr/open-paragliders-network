@@ -42,3 +42,10 @@ test('pastille : trop loin ou en route n’est pas une panne ; une case qui manq
   assert.deepEqual([n.warn, n.busy], [false, true]);
   assert.deepEqual(warns(noticeOf(state({}, { missing: [[4, 44, 6, 46]] }))), [false, 0, 0]);
 });
+
+test('pastille : un NOTAM dont la zone est déjà dessinée n’est pas à lire ; en partie, si', () => {
+  const t = (name: string, more = {}) => ({ name, text: 'a', act: '', ...more });
+  const n = noticeOf(state({}, { texts: [t('R1', { on: ['ZRT A'], part: false }), t('R2', { on: ['ZRT B'], part: true }), t('R3')] }));
+  assert.deepEqual([n.on.map(x => x.name), n.bare.count, n.warn], [['R1'], 2, false]);
+  assert.match(n.text, /2/);
+});

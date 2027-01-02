@@ -369,7 +369,7 @@ export function notamRefs(text: string): string[] {
 const names = (ref: string, zone: string) => zone === ref || (zone.startsWith(ref) && /^[A-Z]/.test(zone.slice(ref.length)));
 
 /** une zone d'openAIP telle que le serveur la garde (airspaces.ts) : sa clé `k`, son nom, son type, « par NOTAM », ses fenêtres */
-export interface LinkZone { k: string; name: string; type: string; notam: boolean; act: [number, number][]; bbox: [number, number, number, number] }
+export interface LinkZone { k: string; name: string; type: string; notam: boolean; act: [number, number][]; bbox: [number, number, number, number]; lower?: Limit; upper?: Limit }
 /** ce que les NOTAM changent à une zone d'openAIP : ses fenêtres, surveillée (active seulement pendant ses NOTAM), les NOTAM */
 export interface ZoneChange { act: [number, number][]; watch: boolean; notams: string[] }
 
@@ -409,6 +409,55 @@ export function linkActivations(zones: LinkZone[], notams: NotamZone[], texts: T
   }
   return { changes, dropped };
 }
+
+// ---------------------------------------------------------------- NOTAM sans coordonnées, zone pourtant dessinée
+
+/** « LF-R71 A B C D E » : une liste de lettres aussi sans virgules */
+const REF_LETTERS = /\b(L[A-Z]|E[A-Z])\s?-?\s?([RDP])\s?(\d{1,4})((?:\s*(?:\/|,|&|\bAND\b|\bET\b)?\s*[A-Z]\d?(?![A-Z0-9]))*)(?![A-Z0-9])/g;
+/** une zone temporaire d'openAIP, et les parties d'un même nom (« MAGNAC ALPHA », « BERGEROL B1 », « AUBIAT-SARDON 2 ») */
+const TEMPO = /^Z[RID]T\s+(.+)$/, PART = /\s(?:ALPHA|BRAVO|CHARLIE|DELTA|ECHO|FOXTROT|[A-Z]?\d{1,2}|[A-Z])$/;
+const NUMBERS = ['ZERO', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN'];
+/** lettres et chiffres, le reste en espaces ; une apostrophe reste (elle entoure les noms) */
+const flat = (s: string) => s.toUpperCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^A-Z0-9']+/g, ' ').trim();
+/** fin annoncée et fin d'openAIP : l'une en heure locale, l'autre en UTC, à un jour près (s) */
+const SAME_END_S = 36 * 3600;
+
+/**
+ * Un NOTAM sans coordonnées (l'annonce d'un SUP AIP, « LF-R71 A B C… ») peut parler de zones qu'openAIP a et que la
+ * carte dessine (WeSoar, 02/01/2027 : « certaines semblent avoir un tracé pourtant ? »). Rend leurs noms, trouvés par :
+ *  - la référence écrite (LF-R71A) ;
+ *  - le nom de la zone temporaire écrit (« 'ZRT COL DU LAUTARET' », « CALLED 'LES AIRES' ») ;
+ *  - l'endroit, les limites et le nombre annoncé, tous les trois, avec la même fin ou un mot du nom (« ONE ZRT […] IN
+ *    AUBENAS ») ou exactement les mêmes limites, pas depuis le sol. Une seule condition manque : rien n'est affirmé.
+ * part : le NOTAM annonce d'autres zones, qui n'ont pas été trouvées.
+ */
+export function drawnFor(n: TextNotam, zones: LinkZone[]): { on: string[]; part: boolean } {
+  const e = (n.text.match(/\bE\)([^]*?)(?=\n\s*[FG]\)|$)/)?.[1] ?? '').toUpperCase(), words = flat(e);
+  const near = zones.filter(z => !n.at || Math.hypot(Math.max(z.bbox[0] - n.at.c[0], 0, n.at.c[0] - z.bbox[2]) * 111195 * Math.cos(n.at.c[1] * RAD), Math.max(z.bbox[1] - n.at.c[1], 0, n.at.c[1] - z.bbox[3]) * 111195) <= (n.at.nm + 1) * NM);
+  const list = (zs: LinkZone[], part: boolean) => ({ on: [...new Set(zs.map(z => z.name))].sort(), part });
+  if (!/TEMPORARY|\bZ[RID]T\b/.test(e)) {
+    const refs = [...e.matchAll(REF_LETTERS)].flatMap(m => { const b = `${m[1]}${m[2]}${+m[3]}`, s = m[4].match(/\b[A-Z]\d?\b/g); return s ? s.map(x => b + x) : [b]; });
+    const keyed = near.filter(z => RQP.has(z.type)).map(z => ({ z, k: zoneRef(z.name) })).filter(x => x.k);
+    const found = refs.map(r => keyed.filter(x => names(r, x.k)).map(x => x.z));
+    return list(found.flat(), found.some(f => !f.length));
+  }
+  if (!n.at) return { on: [], part: false };
+  const said = /\b(?:CREATION|EXTENSION) OF (\d+|AN?|[A-Z]+)\b/.exec(words)?.[1] ?? '';
+  const count = /^\d+$/.test(said) ? +said : /^AN?$/.test(said) ? 1 : NUMBERS.indexOf(said);
+  const tempo = near.flatMap(z => { const name = TEMPO.exec(flat(z.name))?.[1]; return name && (!z.act.length || z.act.some(a => n.act.some(b => a[0] < b[1] && a[1] > b[0]))) ? [{ z, name }] : []; });
+  const written = (s: string) => s.length >= 4 && new RegExp(`(?:Z[RID]T '?|')${s}(?![A-Z0-9])`).test(words);
+  const byName = tempo.filter(({ name }) => written(name) || written(name.replace(PART, '')));
+  if (byName.length) return list(byName.map(x => x.z), byName.length < count);
+  if (count < 1) return { on: [], part: false };
+  const [lo, up] = limits(n.text, '', ''), end = Math.max(...n.act.map(a => a[1]));
+  const at = n.at;
+  const same = (a: Limit, b: Limit) => a.ref === b.ref && Math.abs((a.m ?? Infinity) - (b.m ?? Infinity)) <= 1;
+  const here = tempo.filter(({ z, name }) => z.lower && z.upper && distance(at.c, [(z.bbox[0] + z.bbox[2]) / 2, (z.bbox[1] + z.bbox[3]) / 2]) <= (at.nm + 1) * NM
+    && z.upper.ref === up.ref && (z.upper.m ?? Infinity) <= (up.m ?? Infinity) + 1 && (z.lower.m ?? 0) >= (lo.m ?? 0) - 1
+    && (z.act.some(a => Math.abs(a[1] - end) <= SAME_END_S) || (lo.ref !== 'GND' && same(z.lower, lo) && same(z.upper, up)) || name.split(' ').some(w => w.length >= 5 && words.split(/[ ']/).includes(w))));
+  return here.length === count && here.some(({ z }) => same(z.upper!, up)) ? list(here.map(x => x.z), false) : { on: [], part: false };
+}
+
 // ---------------------------------------------------------------- la carte publique : GET /api/v1/notams?bbox=
 
 /** les points demandés à SOFIA pour les cartes : une grille de GRID° (centres aux nombres impairs), chacun lu à 100 NM
@@ -447,7 +496,7 @@ export class NotamMap {
   private parsed = new Map<string, { at: number; t: number; zones: NotamZone[]; texts: TextNotam[]; bad: number }>();
   private answers = new Map<string, { t: number; a: NotamAnswer }>();
   private readonly source: NotamSource;
-  private readonly zonesIn: (b: Box) => Promise<{ k: string; name: string; type: string; notam: boolean; act: [number, number][]; bbox: Box }[]>;
+  private readonly zonesIn: (b: Box) => Promise<{ k: string; name: string; type: string; notam: boolean; act: [number, number][]; bbox: Box; lower?: Limit; upper?: Limit }[]>;
   private readonly now: () => number;
   constructor(source: NotamSource, zonesIn: NotamMap['zonesIn'], now = () => Date.now()) { this.source = source; this.zonesIn = zonesIn; this.now = now; }
 
@@ -500,7 +549,13 @@ export class NotamMap {
     // sans tracé : ceux dont le cercle Q) touche la vue, encore à venir ou en cours, pas déjà attachés à leur zone
     const lonM = 111195 * Math.cos(((b[1] + b[3]) / 2) * RAD);
     const near = (a: TextNotam['at']) => !a || Math.hypot(Math.max(b[0] - a.c[0], 0, a.c[0] - b[2]) * lonM, Math.max(b[1] - a.c[1], 0, a.c[1] - b[3]) * 111195) <= a.nm * NM;
-    const bare = texts.filter(x => !dropped.has(x.key) && x.act.some(a => a[1] > nowS) && near(x.at)).sort((x, y) => x.act[0][0] - y.act[0][0]);
+    const bare = texts.filter(x => !dropped.has(x.key) && x.act.some(a => a[1] > nowS) && near(x.at)).sort((x, y) => x.act[0][0] - y.act[0][0])
+      .map(x => ({ x, ...drawnFor(x, zones) }));
+    // sa zone peut être juste à côté de la vue : cherchée à 1° autour, quand la vue ne suffit pas
+    if (bare.some(t => !t.on.length || t.part)) {
+      const wide = await this.zonesIn([b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1]).catch(() => []);
+      if (wide.length) for (const t of bare) if (!t.on.length || t.part) Object.assign(t, drawnFor(t.x, wide));
+    }
     const zoneOut: Record<string, { act: string; watch: boolean; notams: string; at: number }> = {};
     for (const z of zones) {
       const c = changes.get(z.k);
@@ -513,7 +568,8 @@ export class NotamMap {
       missing: pts.filter(p => !cells.some(c => c.p === p)).map(([lo, la]) => [lo - GRID / 2, la - GRID / 2, lo + GRID / 2, la + GRID / 2]),
       bad: cells.reduce((n, c) => n + c.bad, 0), textCount: bare.length,
       // at : le cercle Q) [lon, lat, rayon en m], null : pas donné
-      texts: bare.slice(0, MAX_TEXTS).map(x => ({ name: x.number, text: x.text, at: x.at && [...x.at.c.map(v => Math.round(v * 1e4) / 1e4), Math.round(x.at.nm * NM)], act: x.act.map(a => `${a[0]}/${a[1]}`).join(',') })),
+      // on : les zones d'openAIP qui sont les siennes, déjà sur la carte ; part : il en annonce d'autres, pas trouvées
+      texts: bare.slice(0, MAX_TEXTS).map(({ x, on, part }) => ({ name: x.number, text: x.text, at: x.at && [...x.at.c.map(v => Math.round(v * 1e4) / 1e4), Math.round(x.at.nm * NM)], act: x.act.map(a => `${a[0]}/${a[1]}`).join(','), ...(on.length ? { on, part } : {}) })),
       zones: zoneOut, features,
     });
     const a: NotamAnswer = { json, gz: json.length > 1024 ? gzipSync(json, { level: 6 }) : null, complete: cells.length === pts.length };

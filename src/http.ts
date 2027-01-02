@@ -17,6 +17,7 @@ import { handleLt24 } from './lt24.ts';
 import { parseFriends, type SubState, type Update } from './live.ts';
 import { HttpError, profileOf, type Service } from './service.ts';
 import { RateLimiter } from './rate.ts';
+import { Wind } from './wind.ts';
 import { thin } from './store.ts';
 
 export { RateLimiter };
@@ -57,6 +58,8 @@ export class Api {
   private adminFailsAll: RateLimiter = new RateLimiter(100);
   /** abonnés WebSocket (pour les statistiques) */
   wsCount: () => number = () => 0;
+  /** les cases du vent prévu : une vue large en demande une centaine d'un coup, comptées à part des autres demandes */
+  private windRate: RateLimiter = new RateLimiter(1500);
   private mapCache = { at: 0, json: '', gz: null as Buffer | null };
 
   readonly svc: Service;
@@ -67,13 +70,17 @@ export class Api {
   readonly appData: AppData | null;
   /** les balises météo des cartes (winds.mobi, serveur de balises), lues par le serveur ; null : aucune source réglée */
   stations: Stations | null;
+  /** le vent prévu de la carte publique, lu par le serveur ; null : WIND_URL pas réglé */
+  wind: Wind | null;
   /** les NOTAM des cartes (relais SOFIA de /data/notam, sur les espaces aériens) ; null : l'un ou l'autre pas réglé */
   notams: NotamMap | null;
   constructor(svc: Service) {
     this.svc = svc; this.rate = new RateLimiter(svc.cfg.rateHttp); this.csp = cspOf(svc.cfg.obstaclesUrl, svc.cfg.sitesUrl);
     this.airspaces = svc.cfg.airspacesUrl ? new Airspaces(join(svc.cfg.dataDir, 'airspaces'), svc.cfg.airspacesUrl) : null;
     this.appData = svc.cfg.appData ? new AppData(svc.cfg.appData) : null;
-    const st = new Stations({ windsmobi: svc.cfg.stationsWindsmobi, server: svc.cfg.stationsUrl, ua: `open-paragliders-network/${VERSION}${svc.cfg.contact ? ` (+${svc.cfg.contact})` : ''}` });
+    const ua = `open-paragliders-network/${VERSION}${svc.cfg.contact ? ` (+${svc.cfg.contact})` : ''}`;
+    const st = new Stations({ windsmobi: svc.cfg.stationsWindsmobi, server: svc.cfg.stationsUrl, ua });
+    this.wind = svc.cfg.windUrl ? new Wind(svc.cfg.windUrl, ua) : null;
     this.stations = st.on ? st : null;
     const air = this.airspaces, data = this.appData;
     if (air && data?.zsmOn) air.zsm = () => data.publicZsm();
@@ -109,7 +116,7 @@ export class Api {
       if (this.svc.ipBanned(ip)) throw new HttpError(403, 'banned');
       // /data/ a ses propres limites (une synchro d'obstacles demande ~160 paquets d'un coup)
       if (this.appData && await this.appData.handle(req, res, path, url.searchParams, ip)) return;
-      if (!this.rate.hit(ip)) throw new HttpError(429, 'rate-limited', 'trop de requêtes, réessayer dans une minute');
+      if (!(path.startsWith('/api/v1/wind/') ? this.windRate : this.rate).hit(ip)) throw new HttpError(429, 'rate-limited', 'trop de requêtes, réessayer dans une minute');
       if (path.startsWith('/api/')) return await this.api(req, res, path, url.searchParams, ip);
       if (this.svc.cfg.lt24 && /^(\/lt24)?\/(client|track)\.php$/.test(path)) {
         if (url.searchParams.has('pass') && !this.rate.hit(ip, LT24_LOGIN_COST)) throw new HttpError(429, 'rate-limited', 'trop de requêtes, réessayer dans une minute');
@@ -172,6 +179,8 @@ export class Api {
     if (m === 'GET' && path === '/api/v1/notams') return this.notamList(req, res, q, ip);
     // les balises météo autour d'un point, pour les cartes du serveur (lues par le serveur, gardées CACHE_MS)
     if (m === 'GET' && path === '/api/v1/stations') return this.stationList(req, res, q);
+    // le vent prévu de la carte publique (wind.ts)
+    if (m === 'GET' && (path === '/api/v1/wind' || path.startsWith('/api/v1/wind/'))) return this.windData(req, res, path);
     // X-WSNav-Key : l'en-tête des autres serveurs WeSoar (src/core/services.ts de WS Nav, keyedRequest)
     const app = this.appOf(req.headers['x-app-key'] ?? req.headers['x-wsnav-key'] ?? q.get('key'));
     if (app === null) throw new HttpError(401, 'app-key-required', 'clé de logiciel absente ou inconnue (en-tête X-App-Key)');
@@ -287,6 +296,25 @@ export class Api {
     res.end(data);
   }
 
+  /** GET /api/v1/wind : l'index ; /api/v1/wind/<calcul>/<jour>/<hauteur>/<ligne>/<colonne> : une case, toujours compressée */
+  private async windData(req: IncomingMessage, res: ServerResponse, path: string) {
+    if (!this.wind) throw new HttpError(404, 'not-found');
+    const down = () => new HttpError(503, 'wind-down', 'le vent prévu ne répond pas');
+    if (path === '/api/v1/wind') {
+      const json = await this.wind.index().catch(() => { throw down(); });
+      return this.send(req, res, 200, json, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
+    }
+    const a = /^\/api\/v1\/wind\/([\w-]{1,40})\/(\d{1,3})\/(\d{1,3})\/(\d{1,3})\/(\d{1,3})$/.exec(path);
+    if (!a) throw new HttpError(404, 'not-found');
+    const gz = await this.wind.cell(a[1], +a[2], +a[3], +a[4], +a[5]).catch(() => { throw down(); });
+    if (gz === undefined) throw new HttpError(404, 'not-found');
+    const keep = { 'Cache-Control': 'public, max-age=86400, immutable', 'X-Content-Type-Options': 'nosniff' };
+    if (!gz) { res.writeHead(204, keep); res.end(); return; }
+    // tous les navigateurs lisent gzip
+    res.writeHead(200, { ...keep, 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'gzip', 'Content-Length': String(gz.length) });
+    res.end(gz);
+  }
+
   info() {
     const c = this.svc.cfg;
     return {
@@ -294,7 +322,7 @@ export class Api {
       retentionH: c.retentionH, liveWindowS: c.liveWindowMin * 60, minEvery: c.minEvery, defaultEvery: c.defaultEvery,
       defaultTrailS: c.defaultTrailS, maxBatch: c.maxBatch, appKeyRequired: !this.svc.apps.open, lt24: c.lt24,
       ...(c.legalUrl ? { legal: c.legalUrl } : {}), ...(c.privacyUrl ? { privacy: c.privacyUrl } : {}),
-      ...(c.obstaclesUrl ? { obstacles: c.obstaclesUrl } : {}), ...(c.sitesUrl ? { sites: c.sitesUrl } : {}), ...(this.stations ? { stations: true } : {}), ...(this.airspaces ? { airspaces: true } : {}), ...(this.notams ? { notams: true } : {}),
+      ...(c.obstaclesUrl ? { obstacles: c.obstaclesUrl } : {}), ...(c.sitesUrl ? { sites: c.sitesUrl } : {}), ...(this.stations ? { stations: true } : {}), ...(this.airspaces ? { airspaces: true } : {}), ...(this.notams ? { notams: true } : {}), ...(this.wind ? { wind: true } : {}),
     };
   }
 

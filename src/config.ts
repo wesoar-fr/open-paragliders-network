@@ -63,6 +63,8 @@ export interface Config {
   stationsWindsmobi: string;
   /** les balises météo des cartes : un serveur de balises au format de winds.mobi (…/stations.php?key=…) ; vide = aucun */
   stationsUrl: string;
+  /** le vent prévu de la carte publique : le serveur de vent de WS Nav (…/wind.php?key=…) ; vide = pas de bouton */
+  windUrl: string;
   /** les fichiers OpenAIR par pays d'openAIP, que le serveur lit pour les espaces aériens de ses cartes ; vide = aucun */
   airspacesUrl: string;
   /** les données servies sous /data/ (appdata.ts) : paquets d'obstacles, copie d'openAIP, relais NOTAM et ZSM ; null = aucune */
@@ -132,6 +134,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sitesUrl: obstaclesOf(env.SITES_URL, SITES_URL),
     stationsWindsmobi: bool(env, 'STATIONS_WINDSMOBI', false) ? WINDSMOBI_URL : '',
     stationsUrl: /^https:\/\/[^\s/]+\/\S*$/.test(env.STATIONS_URL?.trim() ?? '') ? env.STATIONS_URL!.trim() : '',
+    windUrl: /^https:\/\/[^\s/]+\/\S*$/.test(env.WIND_URL?.trim() ?? '') ? env.WIND_URL!.trim() : '',
     airspacesUrl: obstaclesOf(env.AIRSPACES_URL, AIRSPACES_URL),
     appData: appDataOf(env),
   };

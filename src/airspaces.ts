@@ -11,7 +11,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from '
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { parseOpenAir, type Zone } from './openair.ts';
+import { parseOpenAir, type Limit, type Zone } from './openair.ts';
 
 type Box = [number, number, number, number];
 
@@ -101,7 +101,7 @@ export function countriesFor(b: Box): string[] {
 /** une zone prête à partir : ses propriétés et son contour arrondis une fois pour toutes */
 interface Ready { key: string; bbox: Box; until: number; props: Record<string, string | number | boolean | null>; ring: [number, number][]; act: [number, number][] }
 /** une zone de la vue telle que les NOTAM la lisent (notams.ts linkActivations) */
-export interface ViewZone { k: string; name: string; type: string; notam: boolean; act: [number, number][]; bbox: Box }
+export interface ViewZone { k: string; name: string; type: string; notam: boolean; act: [number, number][]; bbox: Box; lower: Limit; upper: Limit }
 interface Country { zones: Ready[]; checked: number; modified: string; failed: number; loading: Promise<void> | null; used: number; stamp: number }
 
 const r5 = (v: number) => Math.round(v * 1e5) / 1e5;
@@ -188,7 +188,8 @@ export class Airspaces {
   async zonesIn(b: Box): Promise<ViewZone[]> {
     const isos = countriesFor(b);
     const zsm = await this.load(isos);
-    return this.inView(b, isos, zsm).map(z => ({ k: String(z.props.k), name: String(z.props.name), type: String(z.props.type), notam: z.props.notam === true, act: z.act, bbox: z.bbox }));
+    return this.inView(b, isos, zsm).map(z => ({ k: String(z.props.k), name: String(z.props.name), type: String(z.props.type), notam: z.props.notam === true, act: z.act, bbox: z.bbox,
+      lower: { text: String(z.props.lower), m: z.props.lowerM, ref: z.props.lowerRef } as Limit, upper: { text: String(z.props.upper), m: z.props.upperM, ref: z.props.upperRef } as Limit }));
   }
 
   /** les pays et les ZSM prêts ; rend les ZSM de SpotAiR, null : celles d'openAIP servent */

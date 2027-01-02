@@ -7,6 +7,7 @@
 import { LEAGUES, circle, closingZone, leagueScore, scoreFlight } from '/lib/xc.js';
 import { heightAboveGround } from '/lib/ground.js';
 import { AirspaceLayer } from '/lib/airspaces.js';
+import { WindControl } from '/lib/wind.js';
 
 const fr = /^fr/i.test(navigator.language);
 const T = fr ? {
@@ -116,6 +117,7 @@ function about(contact, legal, privacy) {
     P('De près (une vingtaine de km à l’écran), les obstacles aériens apparaissent en rouge : lignes électriques en trait plein, câbles (remontées, câbles de transport, tyroliennes) en tirets, antennes et éoliennes ; touche-les pour leur nom et leur hauteur. Ils viennent d’OpenStreetMap et, en Suisse, de l’OFAC : il peut en manquer.'),
     P('Les décollages (un rond marron et une voile blanche, avec leur altitude) et les atterrissages (une cible verte) de vol libre, comme dans l’appli WS Nav ; touche-les pour leur nom. Ils viennent d’OpenStreetMap : il peut en manquer.'),
     P('Les balises météo, comme dans l’appli : une flèche dans le sens où va le vent, verte, orange au-dessus de 15 km/h (rafales 25), rouge au-dessus de 25 (rafales 35), grise quand la mesure a plus de 45 min ; à côté le vent moyen et les rafales en km/h. Touche-en une pour son réseau, la direction et l’heure de la mesure. Elles viennent de winds.mobi et des réseaux météo nationaux (Météo-France, GeoSphere Austria, Deutscher Wetterdienst…), chacun cité sur sa balise.'),
+    P('Le vent prévu, avec le bouton sous le zoom : des particules qui vont avec le vent, vertes, orange vers 15 km/h, rouges vers 25, à l’heure et à la hauteur choisies. C’est une prévision du modèle AROME de Météo-France (France et Alpes), pas une mesure.'),
     P('Les espaces aériens aussi, dessinés comme dans l’appli WS Nav : une couleur par catégorie (rouge les zones réglementées, bordeaux les interdites, orange les dangereuses, vert les parcs et réserves, bleu et rose les CTR, TMA et CTA selon leur classe), en tirets les TMZ, RMZ et les zones pas actives en ce moment ; leur plancher ▼ et leur plafond ▲ le long du bord. Touche la carte pour les zones de cet endroit, avec leur plancher et leur plafond. Espaces aériens © openAIP (CC BY-NC 4.0), relus chaque jour ; les zones de sensibilité majeure (gypaète) viennent de SpotAiR – FFVL.'),
     P('Les NOTAM aussi, dès qu’on regarde une région : leurs zones (réglementées, dangereuses, parachutages, treuils, exercices…) dans la couleur de leur catégorie, en tirets en dehors de leurs heures. Une zone « activée par NOTAM » sans NOTAM reçu reste grisée, « activation non confirmée », comme dans l’appli. Touche une zone pour le texte du NOTAM. NOTAM du SIA (SOFIA-Briefing, DGAC), relus toutes les heures.'),
     P('En haut à gauche de la carte, une pastille dit si tout est chargé ; en orange, il manque quelque chose à l’écran. Touche-la pour les sources, leur date, ce qui n’a pas pu être chargé, les NOTAM impossibles à dessiner et ce que la carte ne montre jamais. Cette carte est une information : les sources officielles font foi.'),
@@ -134,6 +136,7 @@ function about(contact, legal, privacy) {
     P('Zoomed in close (about 20 km across the screen), aerial obstacles show in red: power lines solid, cables (lifts, goods cables, zip lines) dashed, masts and wind turbines; tap one for its name and height. They come from OpenStreetMap and, in Switzerland, from the FOCA: some may be missing.'),
     P('Free-flight take-offs (a brown disc with a white wing, and their altitude) and landings (a green target), as in the WS Nav app; tap one for its name. They come from OpenStreetMap: some may be missing.'),
     P('Weather stations, as in the app: an arrow pointing where the wind blows, green, orange above 15 km/h (gusts 25), red above 25 (gusts 35), grey when the reading is over 45 min old; beside it the mean wind and gusts in km/h. Tap one for its network, the direction and the time of the reading. They come from winds.mobi and the national weather networks (Météo-France, GeoSphere Austria, Deutscher Wetterdienst…), each named on its station.'),
+    P('The forecast wind, with the button under the zoom: particles moving with the wind, green, orange around 15 km/h, red around 25, at the hour and height you pick. It is a forecast of Météo-France’s AROME model (France and the Alps), not a measurement.'),
     P('Airspaces too, drawn as in the WS Nav app: one colour per category (restricted red, prohibited dark red, danger orange, parks and reserves green, CTR, TMA and CTA blue or pink by their class), TMZ, RMZ and zones not active right now dashed; their floor ▼ and ceiling ▲ along the border. Tap the map for the airspaces at that spot, with their floor and ceiling. Airspaces © openAIP (CC BY-NC 4.0), read again every day; the bearded vulture zones (ZSM) come from SpotAiR – FFVL.'),
     P('NOTAMs too, as soon as you look at a region: their areas (restricted, danger, parachuting, winches, exercises…) in the colour of their category, dashed outside their hours. A zone « activated by NOTAM » with none received stays greyed, « activation not confirmed », as in the app. Tap an area for the NOTAM text. NOTAMs from the French SIA (SOFIA-Briefing, DGAC), read again every hour.'),
     P('At the top left of the map, a label says whether everything is loaded; in orange, something is missing on the screen. Tap it for the sources, their dates, what could not be loaded, the NOTAMs that cannot be drawn and what the map never shows. This map is information: the official sources prevail.'),
@@ -162,6 +165,8 @@ fetch('/api/v1').then(r => r.json()).then(d => {
   if (typeof d.sites === 'string' && /^https:\/\//.test(d.sites)) mapReady.then(() => new SiteLayer(map, d.sites, { before: 'zone-fill', busy }));
   // les balises météo (stations.js), sur les sites, sous les pilotes
   if (d.stations === true) mapReady.then(() => new StationLayer(map, { before: 'zone-fill', busy }));
+  // le vent prévu en particules (wind.js), éteint à l'ouverture : son bouton sous le zoom
+  if (d.wind === true) map.addControl(new WindControl(), 'top-right');
 }).catch(() => { /* sans contact */ });
 $('aboutBtn').addEventListener('click', () => { $('about').hidden = false; });
 $('aboutClose').addEventListener('click', () => { $('about').hidden = true; });
